@@ -67,6 +67,8 @@ class UpdateViewModel @Inject constructor(
         // Once per ViewModel (i.e. per app launch) — survives rotation/recomposition
         if (launchCheckDone) return
         launchCheckDone = true
+        // Throttle automatic checks (GitHub API is rate limited to 60 req/h per IP)
+        if (System.currentTimeMillis() - preferences.getLastCheckTimestamp() < 12 * 60 * 60 * 1000L) return
 
         viewModelScope.launch {
             preferences.setLastCheckTimestamp(System.currentTimeMillis())

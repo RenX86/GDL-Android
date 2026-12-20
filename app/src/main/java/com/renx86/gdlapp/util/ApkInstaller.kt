@@ -32,8 +32,11 @@ object ApkInstaller {
         }
     }
 
-    fun launchInstaller(context: Context, apkFile: File) {
-        try {
+    fun launchInstaller(context: Context, apkFile: File): Result<Unit> {
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            return Result.failure(java.io.FileNotFoundException("Update file is missing. Please download it again."))
+        }
+        return try {
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -45,8 +48,10 @@ object ApkInstaller {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
             }
             context.startActivity(intent)
+            Result.success(Unit)
         } catch (e: Exception) {
             android.util.Log.e("ApkInstaller", "Failed to launch package installer for APK: ${apkFile.absolutePath}", e)
+            Result.failure(e)
         }
     }
 }

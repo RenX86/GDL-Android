@@ -1,11 +1,16 @@
 package com.renx86.gdlapp.data.engine
 
 import android.content.Context
+import com.renx86.gdlapp.data.update.VersionComparator
 import com.renx86.gdlapp.python.GalleryDlBridge
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -27,54 +32,65 @@ class GalleryDlUpdateManager @Inject constructor(
     private val bridge: GalleryDlBridge
 ) {
 
+    private val updateMutex = Mutex()
+
     companion object {
         private const val PYPI_URL = "https://pypi.org/pypi/gallery-dl/json"
+        const val TRUSTED_WHEEL_HOST_PREFIX = "https://files.pythonhosted.org/"
+        const val MAX_WHEEL_ENTRIES = 2500
+        const val MAX_WHEEL_UNCOMPRESSED_BYTES = 30L * 1024 * 1024
 
         fun parsePyPiJson(jsonString: String): EngineUpdateInfo? {
             return try {
                 val json = Json.parseToJsonElement(jsonString).jsonObject
                 val infoObj = json["info"]?.jsonObject ?: return null
                 val latestVersion = infoObj["version"]?.jsonPrimitive?.content ?: return null
+                if (!VersionComparator.isSafeVersionToken(latestVersion)) return null
 
                 val urlsArray = json["urls"]?.jsonArray ?: return null
-                var wheelUrl: String? = null
-                var wheelSize = 0L
-                var wheelSha256: String? = null
-                var uploadTime = ""
 
                 for (element in urlsArray) {
                     val item = element.jsonObject
+                    if (item["yanked"]?.jsonPrimitive?.booleanOrNull == true) continue
                     val packageType = item["packagetype"]?.jsonPrimitive?.content
                     val filename = item["filename"]?.jsonPrimitive?.content ?: ""
-                    if (packageType == "bdist_wheel" || filename.endsWith(".whl")) {
-                        wheelUrl = item["url"]?.jsonPrimitive?.content
-                        wheelSize = item["size"]?.jsonPrimitive?.longOrNull ?: 0L
-                        val digests = item["digests"]?.jsonObject
-                        wheelSha256 = digests?.get("sha256")?.jsonPrimitive?.content
-                        uploadTime = item["upload_time"]?.jsonPrimitive?.content ?: ""
-                        break
-                    }
-                }
+                    val isWheel = packageType == "bdist_wheel" || filename.endsWith(".whl")
+                    if (!isWheel || !filename.endsWith("py3-none-any.whl")) continue
 
-                if (wheelUrl != null && wheelSha256 != null) {
-                    EngineUpdateInfo(
+                    val wheelUrl = item["url"]?.jsonPrimitive?.content ?: continue
+                    if (!wheelUrl.startsWith(TRUSTED_WHEEL_HOST_PREFIX)) continue
+                    val sha256 = item["digests"]?.jsonObject?.get("sha256")?.jsonPrimitive?.content ?: continue
+
+                    return EngineUpdateInfo(
                         version = latestVersion,
                         wheelUrl = wheelUrl,
-                        sizeBytes = wheelSize,
-                        sha256 = wheelSha256,
-                        releaseDate = uploadTime
+                        sizeBytes = item["size"]?.jsonPrimitive?.longOrNull ?: 0L,
+                        sha256 = sha256,
+                        releaseDate = item["upload_time"]?.jsonPrimitive?.content ?: ""
                     )
-                } else null
+                }
+                null
             } catch (e: Exception) {
                 null
             }
         }
 
-        fun unzipWithSlipProtection(inputStream: InputStream, destinationDir: File) {
+        fun unzipWithSlipProtection(
+            inputStream: InputStream,
+            destinationDir: File,
+            maxEntries: Int = MAX_WHEEL_ENTRIES,
+            maxTotalBytes: Long = MAX_WHEEL_UNCOMPRESSED_BYTES
+        ) {
             val canonicalDest = destinationDir.canonicalPath
+            var entryCount = 0
+            var totalBytes = 0L
+            val buffer = ByteArray(16 * 1024)
             ZipInputStream(inputStream).use { zip ->
                 var entry = zip.nextEntry
                 while (entry != null) {
+                    if (++entryCount > maxEntries) {
+                        throw SecurityException("Wheel contains too many entries (> $maxEntries)")
+                    }
                     val targetFile = File(destinationDir, entry.name)
                     val canonicalTarget = targetFile.canonicalPath
 
@@ -87,7 +103,15 @@ class GalleryDlUpdateManager @Inject constructor(
                     } else {
                         targetFile.parentFile?.mkdirs()
                         FileOutputStream(targetFile).use { out ->
-                            zip.copyTo(out)
+                            while (true) {
+                                val read = zip.read(buffer)
+                                if (read == -1) break
+                                totalBytes += read
+                                if (totalBytes > maxTotalBytes) {
+                                    throw SecurityException("Wheel exceeds maximum uncompressed size")
+                                }
+                                out.write(buffer, 0, read)
+                            }
                         }
                     }
                     zip.closeEntry()
@@ -116,6 +140,8 @@ class GalleryDlUpdateManager @Inject constructor(
             val info = parsePyPiJson(body)
             enginePrefs.setLastCheckTime(System.currentTimeMillis())
             Result.success(info)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
@@ -127,107 +153,133 @@ class GalleryDlUpdateManager @Inject constructor(
         info: EngineUpdateInfo,
         onProgress: (Float) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
-        val tempWheelFile = File(context.cacheDir, "gallery_dl_${info.version}.whl.part")
-        var connection: HttpURLConnection? = null
+        if (!VersionComparator.isSafeVersionToken(info.version)) {
+            return@withContext Result.failure(SecurityException("Unsafe engine version string"))
+        }
+        if (!info.wheelUrl.startsWith(TRUSTED_WHEEL_HOST_PREFIX)) {
+            return@withContext Result.failure(SecurityException("Untrusted wheel download host"))
+        }
 
-        try {
-            // 1. Download .whl file with SHA-256 calculation
-            val url = URL(info.wheelUrl)
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                connectTimeout = 15_000
-                readTimeout = 30_000
-            }
+        updateMutex.withLock {
+            val tempWheelFile = File(context.cacheDir, "gallery_dl_${info.version}.whl.part")
+            val stagingDir = File(context.filesDir, "gdl_engine_staging_${System.currentTimeMillis()}")
+            var connection: HttpURLConnection? = null
 
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                return@withContext Result.failure(Exception("HTTP error ${connection.responseCode} downloading wheel"))
-            }
+            try {
+                // 1. Download .whl file with SHA-256 calculation
+                val url = URL(info.wheelUrl)
+                connection = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                }
 
-            val totalBytes = connection.contentLengthLong.takeIf { it > 0 } ?: info.sizeBytes
-            val digest = MessageDigest.getInstance("SHA-256")
-            var downloadedBytes = 0L
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                    return@withLock Result.failure(Exception("HTTP error ${connection.responseCode} downloading wheel"))
+                }
 
-            connection.inputStream.use { input ->
-                FileOutputStream(tempWheelFile).use { output ->
-                    val buffer = ByteArray(8 * 1024)
-                    var read: Int
-                    var lastProgressUpdate = 0L
+                val totalBytes = connection.contentLengthLong.takeIf { it > 0 } ?: info.sizeBytes
+                val digest = MessageDigest.getInstance("SHA-256")
+                var downloadedBytes = 0L
 
-                    while (input.read(buffer).also { read = it } != -1) {
-                        output.write(buffer, 0, read)
-                        digest.update(buffer, 0, read)
-                        downloadedBytes += read
+                connection.inputStream.use { input ->
+                    FileOutputStream(tempWheelFile).use { output ->
+                        val buffer = ByteArray(8 * 1024)
+                        var read: Int
+                        var lastProgressUpdate = 0L
 
-                        val now = System.currentTimeMillis()
-                        if (now - lastProgressUpdate > 100 && totalBytes > 0) {
-                            onProgress(downloadedBytes.toFloat() / totalBytes.toFloat())
-                            lastProgressUpdate = now
+                        while (input.read(buffer).also { read = it } != -1) {
+                            output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            downloadedBytes += read
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastProgressUpdate > 100 && totalBytes > 0) {
+                                onProgress(downloadedBytes.toFloat() / totalBytes.toFloat())
+                                lastProgressUpdate = now
+                            }
                         }
                     }
                 }
-            }
 
-            // 2. Verify SHA-256 checksum
-            val calculatedHash = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!calculatedHash.equals(info.sha256, ignoreCase = true)) {
+                // 2. Verify SHA-256 checksum
+                val calculatedHash = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!calculatedHash.equals(info.sha256, ignoreCase = true)) {
+                    return@withLock Result.failure(
+                        SecurityException("Checksum mismatch: expected ${info.sha256}, got $calculatedHash")
+                    )
+                }
+
+                // 3. Extract into a staging directory (Zip-Slip + size limits enforced)
+                stagingDir.mkdirs()
+                tempWheelFile.inputStream().use { unzipWithSlipProtection(it, stagingDir) }
+
+                // 4. Validate unpacked python module structure
+                if (!File(stagingDir, "gallery_dl/__init__.py").exists()) {
+                    return@withLock Result.failure(
+                        IllegalStateException("Extracted files missing gallery_dl/__init__.py")
+                    )
+                }
+
+                // 5. Activate: move staging into its final directory
+                val targetDir = File(context.filesDir, "gdl_engine_${info.version}")
+                val activePath = enginePrefs.getCustomEnginePath()
+                if (activePath != null && File(activePath).canonicalPath == targetDir.canonicalPath) {
+                    // Same version is already the active engine; do not replace files under it.
+                    return@withLock Result.success(enginePrefs.getCustomEngineVersion() ?: info.version)
+                }
+                if (targetDir.exists()) targetDir.deleteRecursively()
+                if (!stagingDir.renameTo(targetDir)) {
+                    stagingDir.copyRecursively(targetDir, overwrite = true)
+                    stagingDir.deleteRecursively()
+                }
+
+                // 6. Reload Python bridge (restores the previous engine itself on failure)
+                val reloadResult = bridge.reloadEngine(targetDir.absolutePath)
+                if (reloadResult.isFailure) {
+                    targetDir.deleteRecursively()
+                    return@withLock Result.failure(
+                        reloadResult.exceptionOrNull() ?: Exception("Failed to reload Python engine")
+                    )
+                }
+
+                // 7. Persist settings and clean up old versions
+                val activeVersion = reloadResult.getOrNull() ?: info.version
+                enginePrefs.setCustomEnginePath(targetDir.absolutePath)
+                enginePrefs.setCustomEngineVersion(activeVersion)
+
+                cleanupOldEngineDirs(keepDirName = targetDir.name)
+
+                Result.success(activeVersion)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            } finally {
+                connection?.disconnect()
                 tempWheelFile.delete()
-                return@withContext Result.failure(
-                    SecurityException("Checksum mismatch: expected ${info.sha256}, got $calculatedHash")
-                )
+                if (stagingDir.exists()) stagingDir.deleteRecursively()
             }
-
-            // 3. Extract wheel into app-private storage with Zip-Slip protection
-            val targetDir = File(context.filesDir, "gdl_engine_${info.version}")
-            if (targetDir.exists()) {
-                targetDir.deleteRecursively()
-            }
-            targetDir.mkdirs()
-
-            unzipWithSlipProtection(tempWheelFile.inputStream(), targetDir)
-
-            // 4. Validate unpacked python module structure
-            val initFile = File(targetDir, "gallery_dl/__init__.py")
-            if (!initFile.exists()) {
-                targetDir.deleteRecursively()
-                return@withContext Result.failure(
-                    IllegalStateException("Extracted files missing gallery_dl/__init__.py")
-                )
-            }
-
-            // 5. Reload Python bridge with new custom engine path
-            val reloadResult = bridge.reloadEngine(targetDir.absolutePath)
-            if (reloadResult.isFailure) {
-                targetDir.deleteRecursively()
-                return@withContext Result.failure(
-                    reloadResult.exceptionOrNull() ?: Exception("Failed to reload Python engine")
-                )
-            }
-
-            // 6. Persist settings and clean up old versions
-            val activeVersion = reloadResult.getOrNull() ?: info.version
-            enginePrefs.setCustomEnginePath(targetDir.absolutePath)
-            enginePrefs.setCustomEngineVersion(activeVersion)
-
-            cleanupOldEngineDirs(keepDirName = targetDir.name)
-
-            Result.success(activeVersion)
-        } catch (e: Exception) {
-            Result.failure(e)
-        } finally {
-            connection?.disconnect()
-            tempWheelFile.delete()
         }
     }
 
     suspend fun resetToBundled(): Result<String> = withContext(Dispatchers.IO) {
-        try {
-            enginePrefs.clearCustomEngine()
-            cleanupOldEngineDirs(keepDirName = null)
-            val reloadResult = bridge.reloadEngine(null)
-            reloadResult
-        } catch (e: Exception) {
-            Result.failure(e)
+        updateMutex.withLock {
+            try {
+                // Switch Python to the bundled engine FIRST (waits for any running download),
+                // and only clear preferences and delete old engine files after reload succeeds.
+                val reloadResult = bridge.reloadEngine(null)
+                if (reloadResult.isSuccess) {
+                    enginePrefs.clearCustomEngine()
+                    cleanupOldEngineDirs(keepDirName = null)
+                }
+                reloadResult
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
         }
     }
 

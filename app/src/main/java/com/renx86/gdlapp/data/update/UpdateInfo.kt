@@ -5,5 +5,6 @@ data class UpdateInfo(
     val apkUrl: String,
     val apkSizeBytes: Long,
     val changelog: String,
-    val htmlUrl: String
+    val htmlUrl: String,
+    val sha256: String? = null
 )
