@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.renx86.gdlapp.data.db.DownloadHistoryEntity
 import com.renx86.gdlapp.data.db.DownloadStatus
 import com.renx86.gdlapp.ui.theme.*
+import com.renx86.gdlapp.util.CreatorUrlResolver
 import com.renx86.gdlapp.util.OriginAndUrlValidator
 import java.time.Instant
 import java.time.ZoneId
@@ -63,6 +64,8 @@ fun HistoryScreen(
     onRemove: (String) -> Unit,
     onCancel: (String) -> Unit = {},
     onClearAll: () -> Unit,
+    trackedCreatorKeys: Set<String> = emptySet(),
+    onTrackCreatorUrl: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var selectedFilter by remember { mutableStateOf(HistoryFilter.ALL) }
@@ -244,7 +247,9 @@ fun HistoryScreen(
                                 onRetry = onRetry,
                                 onRemove = onRemove,
                                 onCancel = onCancel,
-                                showRemoveButton = true
+                                showRemoveButton = true,
+                                trackedCreatorKeys = trackedCreatorKeys,
+                                onTrackCreatorUrl = onTrackCreatorUrl
                             )
                         }
                     }
@@ -260,7 +265,9 @@ fun NeoHistoryCard(
     onRetry: (String) -> Unit,
     onRemove: (String) -> Unit,
     onCancel: (String) -> Unit = {},
-    showRemoveButton: Boolean = false
+    showRemoveButton: Boolean = false,
+    trackedCreatorKeys: Set<String> = emptySet(),
+    onTrackCreatorUrl: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
 
@@ -370,6 +377,37 @@ fun NeoHistoryCard(
                                 fontSize = 11.sp,
                                 color = NeoOnAccent
                             )
+                        }
+
+                        if (onTrackCreatorUrl != null && item.status == DownloadStatus.COMPLETED) {
+                            val resolvedCreator = remember(item.url) {
+                                CreatorUrlResolver.resolveKnownCreatorFromUrl(item.url)
+                            }
+                            if (resolvedCreator != null) {
+                                val creatorKey = "${resolvedCreator.platform.lowercase()}:${resolvedCreator.username.lowercase()}"
+                                val alreadyTracked = creatorKey in trackedCreatorKeys
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .background(if (alreadyTracked) NeoTheme.colors.surface else NeoBlue)
+                                        .border(1.5.dp, NeoBorder)
+                                        .then(
+                                            if (!alreadyTracked) {
+                                                Modifier.clickable(role = Role.Button) {
+                                                    onTrackCreatorUrl(item.url)
+                                                }
+                                            } else Modifier
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = if (alreadyTracked) "TRACKING" else "+ TRACK",
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 10.sp,
+                                        color = if (alreadyTracked) NeoTextSecondary else NeoOnAccent
+                                    )
+                                }
+                            }
                         }
                     }
 

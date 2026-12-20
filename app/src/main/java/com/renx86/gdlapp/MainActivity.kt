@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -55,6 +56,7 @@ import com.renx86.gdlapp.data.db.DownloadStatus
 import com.renx86.gdlapp.ui.*
 import com.renx86.gdlapp.ui.theme.*
 import com.renx86.gdlapp.viewmodel.DownloadViewModel
+import com.renx86.gdlapp.viewmodel.TrackViewModel
 import com.renx86.gdlapp.viewmodel.UpdateViewModel
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
@@ -65,6 +67,7 @@ import javax.inject.Inject
 @Serializable object MainTabsRoute
 @Serializable data class WebViewLoginRoute(val url: String)
 @Serializable object ArchiveManagerRoute
+@Serializable data class CreatorFeedRoute(val creatorId: Long)
 
 data class BottomNavItem(
     val label: String,
@@ -147,6 +150,7 @@ fun MainApp(
     val navController = rememberNavController()
     val viewModel: DownloadViewModel = hiltViewModel()
     val updateViewModel: UpdateViewModel = hiltViewModel()
+    val trackViewModel: TrackViewModel = hiltViewModel()
 
     val showUpdateSheet by updateViewModel.showSheet.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -223,8 +227,18 @@ fun MainApp(
                 onSharedUrlConsumed = onSharedUrlConsumed,
                 viewModel = viewModel,
                 updateViewModel = updateViewModel,
+                trackViewModel = trackViewModel,
                 downloadPrefs = downloadPrefs,
                 rootNavController = navController
+            )
+        }
+
+        composable<CreatorFeedRoute> {
+            CreatorFeedScreen(
+                onNavigateBack = { navController.popBackStack() },
+                onLoginToSite = { url ->
+                    navController.navigate(WebViewLoginRoute(url))
+                }
             )
         }
 
@@ -256,12 +270,20 @@ fun MainTabsScreen(
     onSharedUrlConsumed: () -> Unit,
     viewModel: DownloadViewModel,
     updateViewModel: UpdateViewModel,
+    trackViewModel: TrackViewModel,
     downloadPrefs: DownloadPreferences,
     rootNavController: NavHostController
 ) {
-    val pagerState = rememberPagerState(pageCount = { 4 })
+    val pagerState = rememberPagerState(pageCount = { 5 })
     val coroutineScope = rememberCoroutineScope()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val totalUnreadPosts by trackViewModel.totalUnreadCount.collectAsStateWithLifecycle()
+    val trackedCreators by trackViewModel.trackedCreators.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    val trackedCreatorKeys = remember(trackedCreators) {
+        trackedCreators.map { "${it.creator.platform.lowercase()}:${it.creator.username.lowercase()}" }.toSet()
+    }
 
     val activeDownloads = remember(downloads) {
         downloads.filter { DownloadStatus.isActiveOrQueued(it.status) }
@@ -285,6 +307,7 @@ fun MainTabsScreen(
     val navItems = remember {
         listOf(
             BottomNavItem("Home", Icons.Default.Home),
+            BottomNavItem("Track", Icons.Default.People),
             BottomNavItem("History", Icons.Default.History),
             BottomNavItem("Files", Icons.Default.Folder),
             BottomNavItem("Settings", Icons.Default.Settings)
@@ -355,12 +378,32 @@ fun MainTabsScreen(
                                     .padding(vertical = 4.dp),
                                 verticalArrangement = Arrangement.Center
                             ) {
-                                Icon(
-                                    item.icon,
-                                    contentDescription = null,
-                                    tint = itemColor,
-                                    modifier = Modifier.size(24.dp)
-                                )
+                                Box(contentAlignment = Alignment.TopEnd) {
+                                    Icon(
+                                        item.icon,
+                                        contentDescription = null,
+                                        tint = itemColor,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    if (index == 1 && totalUnreadPosts > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .offset(x = 8.dp, y = (-4).dp)
+                                                .background(NeoPink)
+                                                .border(1.5.dp, NeoBorder)
+                                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = if (totalUnreadPosts > 99) "99+" else "$totalUnreadPosts",
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 8.sp,
+                                                lineHeight = 9.sp,
+                                                color = NeoOnAccent
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = item.label.uppercase(),
                                     fontWeight = FontWeight.Black,
@@ -396,19 +439,36 @@ fun MainTabsScreen(
                     )
                 }
                 1 -> {
+                    TrackScreen(
+                        viewModel = trackViewModel,
+                        onOpenCreator = { creatorId ->
+                            rootNavController.navigate(CreatorFeedRoute(creatorId))
+                        },
+                        onLoginToSite = { url ->
+                            rootNavController.navigate(WebViewLoginRoute(url))
+                        }
+                    )
+                }
+                2 -> {
                     HistoryScreen(
                         downloads = downloads,
                         onRetry = { viewModel.retry(it) },
                         onRemove = { viewModel.removeItem(it) },
                         onCancel = { viewModel.cancelDownload(it) },
-                        onClearAll = { viewModel.clearAllHistory() }
+                        onClearAll = { viewModel.clearAllHistory() },
+                        trackedCreatorKeys = trackedCreatorKeys,
+                        onTrackCreatorUrl = { url ->
+                            trackViewModel.trackFromHistoryUrl(url) { _, msg ->
+                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     )
                 }
-                2 -> FileBrowserScreen(
+                3 -> FileBrowserScreen(
                     downloadPrefs = downloadPrefs,
                     completedDownloadCount = completedCount
                 )
-                3 -> SettingsScreen(
+                4 -> SettingsScreen(
                     updateViewModel = updateViewModel,
                     onLoginToSite = { url ->
                         rootNavController.navigate(WebViewLoginRoute(url))
