@@ -20,12 +20,15 @@
 
 *   **Native Android UI:** Beautiful, bold **Neobrutalism** UI built entirely in Jetpack Compose.
 *   **Powered by gallery-dl:** Uses the official Python `gallery-dl` library under the hood via Chaquopy.
-*   **Background Downloads:** Uses Android Foreground Services to keep downloading even when you minimize the app.
-*   **Smart Queue System:** Track exactly what's downloading, what succeeded, and what failed with color-coded status badges.
+*   **Background Downloads:** An application-scoped `DownloadCoordinator` owns the queue, so downloads keep running when you leave the app. A Foreground Service keeps the process alive (with a Cancel action, and Android 15/16 `dataSync` timeout handling).
+*   **Smart Queue & History:** Items stay `QUEUED` until they actually run; the History tab shows active / completed / failed / cancelled downloads with high-contrast status badges.
+*   **Deduplication Archive:** gallery-dl's SQLite `--download-archive` skips already-downloaded posts; manage or clear entries in the Archive Manager. The archive is only committed after files reached your folder.
 *   **Share Intent Support:** Send URLs directly from your browser to GDL Android using the native Android share menu.
-*   **Custom Storage:** Downloads default to the public `/Download/GDL/` folder, or you can choose your own custom storage directory.
+*   **Storage (SAF):** On first launch you grant access to a folder (suggested: `Download/GDL`) via the Android folder picker; downloads are copied there through the Storage Access Framework.
+*   **WebP Compression:** Optionally convert new downloads (or your existing library) to WebP; originals are only deleted after the converted file is verified.
+*   **Engine & App Updates:** Update the bundled `gallery-dl` engine from PyPI (SHA-256 verified, hot-swapped without reinstalling) and check GitHub releases for new app versions (installer is launched manually after download).
 *   **Built-in Gallery:** View all your downloaded images in a fast, newest-first grid using Coil, or browse the raw folder structure.
-*   **In-App Authentication:** Built-in Webview to easily log into sites and extract cookies (also supports importing Netscape cookies.txt files).
+*   **In-App Authentication:** HTTPS-only WebView login that exports cookies for the site's registrable domain (e.g. `accounts.pixiv.net` -> `pixiv.net`); also supports pasting Netscape `cookies.txt` (including `#HttpOnly_` rows). Cookies are excluded from Android cloud backup, and are carried over when using local `.gdl.bkp` Settings Backup & Restore.
 *   **Settings & Updates:** Customize your app's theme and download paths, and check for new releases directly within the app.
 
 
@@ -58,8 +61,10 @@
 
 *   `app/src/main/python/gallery_dl_wrapper.py` — The Python script that interfaces with the gallery-dl library, intercepting logs and download progress.
 *   `app/src/main/java/.../python/GalleryDlBridge.kt` — The Kotlin singleton that launches the Python interpreter and talks to the wrapper.
-*   `app/src/main/java/.../service/DownloadService.kt` — The Foreground Service that keeps Android from killing the app during long downloads.
-*   `app/src/main/java/.../ui/` — Contains all the Jetpack Compose screens (`HomeScreen`, `QueueScreen`, `FileBrowserScreen`, `SettingsScreen`) and the `NeoBrutalism.kt` theme.
+*   `app/src/main/java/.../data/DownloadCoordinator.kt` — Application-scoped download queue (survives Activity/ViewModel destruction).
+*   `app/src/main/java/.../service/DownloadService.kt` — The Foreground Service that keeps Android from killing the app during long downloads (handles `onTimeout` on Android 14/15+).
+*   `app/src/main/java/.../data/CookieExporter.kt` and `util/OriginAndUrlValidator.kt` — Netscape cookie export and URL / registrable-domain validation (pure JVM, unit tested).
+*   `app/src/main/java/.../ui/` — Jetpack Compose screens (`HomeScreen`, `HistoryScreen`, `FileBrowserScreen`, `ArchiveManagerScreen`, `SettingsScreen`, `WebViewLoginScreen`, `UpdateSheet`), the `NeoMarkdown` renderer and the `theme/` Neobrutalism design system.
 
 ## 🤝 Contributing
 

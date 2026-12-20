@@ -142,4 +142,86 @@ class NeoMarkdownTest {
         val linkAnnotations = annotated.getLinkAnnotations(0, annotated.length)
         assertTrue(linkAnnotations.isNotEmpty())
     }
+
+    @Test
+    fun testSnakeCaseIdentifiersArePreserved() {
+        val input = "Edit gallery_dl_wrapper and archive_sqlite3_base64 carefully"
+        val annotated = parseInlineMarkdown(input, Color.Blue, Color.Gray)
+        assertEquals(input, annotated.text)
+    }
+
+    @Test
+    fun testEmailsAndSnakeCaseDecoratorsAreNotMentions() {
+        val input = "Contact dev@example.com or use @my_decorator here"
+        val annotated = parseInlineMarkdown(input, Color.Blue, Color.Gray)
+        assertEquals(input, annotated.text)
+        assertEquals(0, annotated.getLinkAnnotations(0, annotated.length).size)
+    }
+
+    @Test
+    fun testNestedInlineSpansInsideBold() {
+        val input = "**Check [docs](https://example.com) and `code`**"
+        val annotated = parseInlineMarkdown(input, Color.Blue, Color.Gray)
+        assertEquals("Check docs and code", annotated.text)
+        assertEquals(1, annotated.getLinkAnnotations(0, annotated.length).size)
+    }
+
+    @Test
+    fun testUnsafeLinkSchemesAreNotLinked() {
+        val annotated = parseInlineMarkdown("[bad](javascript:alert(1))", Color.Blue, Color.Gray)
+        assertEquals("bad", annotated.text)
+        assertEquals(0, annotated.getLinkAnnotations(0, annotated.length).size)
+    }
+
+    @Test
+    fun testBareUrlWithParenthesesAndTrailingPunctuation() {
+        val input = "See https://en.wikipedia.org/wiki/Test_(software)."
+        val annotated = parseInlineMarkdown(input, Color.Blue, Color.Gray)
+        assertEquals(input, annotated.text)
+        val links = annotated.getLinkAnnotations(0, annotated.length)
+        assertEquals(1, links.size)
+        val url = (links[0].item as androidx.compose.ui.text.LinkAnnotation.Url).url
+        assertEquals("https://en.wikipedia.org/wiki/Test_(software)", url)
+    }
+
+    @Test
+    fun testConsecutiveTextLinesMergeIntoOneParagraph() {
+        val blocks = parseMarkdownBlocks("first line\nsecond line\n\nnext paragraph")
+        assertEquals(2, blocks.size)
+        assertEquals("first line second line", (blocks[0] as MarkdownBlock.Paragraph).text)
+        assertEquals("next paragraph", (blocks[1] as MarkdownBlock.Paragraph).text)
+    }
+
+    @Test
+    fun testUnclosedMarkdownLinkDoesNotBacktrackCatastrophically() {
+        val pathological = "[text](https://github.com/RenX86/" + "a".repeat(60) + " missing close"
+        val startMs = System.currentTimeMillis()
+        val annotated = parseInlineMarkdown(pathological, Color.Blue, Color.Gray)
+        val elapsedMs = System.currentTimeMillis() - startMs
+        assertTrue("Expected fast non-backtracking parse, took ${elapsedMs}ms", elapsedMs < 500L)
+        assertTrue(annotated.text.contains("[text]"))
+    }
+
+    @Test
+    fun testNoOverlappingLinksInsideMarkdownLinkLabel() {
+        val annotated = parseInlineMarkdown("[PR by @RenX86](https://github.com/RenX86/GDL-Android/pull/1)", Color.Blue, Color.Gray)
+        assertEquals("PR by @RenX86", annotated.text)
+        val links = annotated.getLinkAnnotations(0, annotated.length)
+        assertEquals("Only the outer link should be emitted", 1, links.size)
+        val url = (links[0].item as androidx.compose.ui.text.LinkAnnotation.Url).url
+        assertEquals("https://github.com/RenX86/GDL-Android/pull/1", url)
+
+        val unsafeWithMention = parseInlineMarkdown("[@RenX86](javascript:alert(1))", Color.Blue, Color.Gray)
+        assertEquals(0, unsafeWithMention.getLinkAnnotations(0, unsafeWithMention.length).size)
+    }
+
+    @Test
+    fun testSentenceEndMentionAndBoldWithInnerItalic() {
+        val mention = parseInlineMarkdown("Fixed crash by @RenX86.", Color.Blue, Color.Gray)
+        assertEquals(1, mention.getLinkAnnotations(0, mention.length).size)
+
+        val boldItalic = parseInlineMarkdown("**bold with *italic* inside**", Color.Blue, Color.Gray)
+        assertEquals("bold with italic inside", boldItalic.text)
+        assertFalse(boldItalic.text.contains("*"))
+    }
 }

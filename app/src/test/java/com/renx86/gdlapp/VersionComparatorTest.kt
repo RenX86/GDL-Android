@@ -52,4 +52,49 @@ class VersionComparatorTest {
         assertTrue(VersionComparator.isNewer("v0.2.4-dev", "v0.2.3"))
         assertFalse(VersionComparator.isNewer("v0.2.3", "v0.2.4-dev"))
     }
+
+    @Test
+    fun testMultiDigitPreReleaseOrdering() {
+        assertTrue(VersionComparator.isNewer("0.2.6-rc10", "0.2.6-rc2"))
+        assertFalse(VersionComparator.isNewer("0.2.6-rc2", "0.2.6-rc10"))
+    }
+
+    @Test
+    fun testPep440PostAndPreReleases() {
+        assertTrue(VersionComparator.isNewer("1.28.5.post1", "1.28.5"))
+        assertFalse(VersionComparator.isNewer("1.28.5", "1.28.5.post1"))
+        assertTrue(VersionComparator.isNewer("1.28.0", "1.28.0rc1"))
+        assertFalse(VersionComparator.isNewer("1.28.0rc1", "1.28.0"))
+        assertTrue(VersionComparator.isNewer("1.28.0rc2", "1.28.0rc1"))
+        assertTrue(VersionComparator.isNewer("1.28.0a1", "1.28.0.dev1"))
+        assertFalse(VersionComparator.isNewer("1.28.0.dev1", "1.28.0a1"))
+        assertTrue(VersionComparator.isNewer("1.28.0b1", "1.28.0a1"))
+        assertTrue(VersionComparator.isNewer("1.28.0rc1", "1.28.0b1"))
+    }
+
+    @Test
+    fun testBuildMetadataIsIgnored() {
+        assertFalse(VersionComparator.isNewer("0.2.5+99", "0.2.5"))
+        assertFalse(VersionComparator.isNewer("0.2.5", "0.2.5+99"))
+        assertTrue(VersionComparator.isNewer("0.2.6+1", "0.2.5+99"))
+    }
+
+    @Test
+    fun testNonVersionPlaceholdersNeverCompareAsNewer() {
+        assertFalse(VersionComparator.isNewer("1.28.5", "Loading..."))
+        assertFalse(VersionComparator.isNewer("1.28.5", "unknown"))
+        assertFalse(VersionComparator.isNewer("1.28.5", "error: boom"))
+        assertFalse(VersionComparator.isNewer("unknown", "1.0.0"))
+        assertFalse(VersionComparator.isNewer("", "1.0.0"))
+    }
+
+    @Test
+    fun testSafeVersionToken() {
+        assertTrue(VersionComparator.isSafeVersionToken("1.28.5"))
+        assertTrue(VersionComparator.isSafeVersionToken("v0.2.5-rc1"))
+        assertFalse(VersionComparator.isSafeVersionToken("1.0/../../pwn"))
+        assertFalse(VersionComparator.isSafeVersionToken("1.0..2"))
+        assertFalse(VersionComparator.isSafeVersionToken("a\\b"))
+        assertFalse(VersionComparator.isSafeVersionToken(""))
+    }
 }
