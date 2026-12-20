@@ -9,12 +9,19 @@ import java.io.FileOutputStream
 
 object WebPConverter {
 
+    /** WebP's hard limit per axis. */
+    private const val MAX_WEBP_DIMENSION = 16383
+
+    /** Cap on decoded pixels (guards against OutOfMemoryError on huge images). */
+    private const val MAX_DECODE_PIXELS = 32_000_000L
+
     /**
      * Converts a given image file (JPG, PNG) to WebP.
      * Replaces the original file with the new .webp file on success unless keepOriginal is true.
+     * The original is NEVER deleted unless a non-empty WebP was written successfully.
      *
      * @param imageFile The input file
-     * @param quality The compression quality (0-100)
+     * @param quality The compression quality (0-100); 100 means lossless on Android 11+
      * @param keepOriginal If true, do not delete the original file
      * @return The new WebP file, or the original file if conversion fails or isn't supported.
      */
@@ -27,6 +34,7 @@ object WebPConverter {
 
         val outName = imageFile.nameWithoutExtension + ".webp"
         val outWebpFile = File(imageFile.parentFile, outName)
+        val tmpFile = File(imageFile.parentFile, "$outName.tmp")
 
         try {
             // Read dimensions without allocating pixel memory
@@ -36,12 +44,7 @@ object WebPConverter {
                 return imageFile
             }
 
-            // Downsample if image exceeds 4096px on either dimension to prevent OutOfMemoryError
-            val maxDimension = 4096
-            var sampleSize = 1
-            while (boundsOpts.outWidth / sampleSize > maxDimension || boundsOpts.outHeight / sampleSize > maxDimension) {
-                sampleSize *= 2
-            }
+            val sampleSize = computeSampleSize(boundsOpts.outWidth, boundsOpts.outHeight)
 
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             var bitmap = BitmapFactory.decodeFile(imageFile.absolutePath, decodeOpts)
@@ -54,37 +57,53 @@ object WebPConverter {
                 null
             }
 
-            // Correct orientation if rotated in EXIF
-            if (srcExif != null) {
-                val orientation = srcExif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-                val rotationAngle = when (orientation) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-                if (rotationAngle != 0f) {
-                    val matrix = Matrix().apply { postRotate(rotationAngle) }
-                    val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-                    if (rotated != bitmap) {
-                        bitmap.recycle()
-                        bitmap = rotated
+            try {
+                // Apply full EXIF orientation transform (rotations and flips)
+                if (srcExif != null) {
+                    val orientation = srcExif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                    val matrix = Matrix()
+                    val needsTransform = when (orientation) {
+                        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> { matrix.postScale(-1f, 1f); true }
+                        ExifInterface.ORIENTATION_ROTATE_180 -> { matrix.postRotate(180f); true }
+                        ExifInterface.ORIENTATION_FLIP_VERTICAL -> { matrix.postScale(1f, -1f); true }
+                        ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f); true }
+                        ExifInterface.ORIENTATION_ROTATE_90 -> { matrix.postRotate(90f); true }
+                        ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f); true }
+                        ExifInterface.ORIENTATION_ROTATE_270 -> { matrix.postRotate(270f); true }
+                        else -> false
+                    }
+                    if (needsTransform) {
+                        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                        if (transformed != bitmap) {
+                            bitmap.recycle()
+                            bitmap = transformed
+                        }
                     }
                 }
-            }
 
-            FileOutputStream(outWebpFile).use { out ->
-                // Native WebP compression
-                // On Android 11+ (API 30+), WEBP_LOSSY is preferred. For older devices, WEBP works.
                 @Suppress("DEPRECATION")
                 val format = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    Bitmap.CompressFormat.WEBP_LOSSY
+                    if (quality >= 100) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY
                 } else {
                     Bitmap.CompressFormat.WEBP
                 }
-                bitmap.compress(format, quality.coerceIn(0, 100), out)
+
+                val ok = FileOutputStream(tmpFile).use { out ->
+                    bitmap.compress(format, quality.coerceIn(0, 100), out)
+                }
+                if (!ok || !tmpFile.exists() || tmpFile.length() <= 0L) {
+                    tmpFile.delete()
+                    return imageFile
+                }
+            } finally {
+                if (!bitmap.isRecycled) bitmap.recycle()
             }
-            bitmap.recycle()
+
+            if (outWebpFile.exists()) outWebpFile.delete()
+            if (!tmpFile.renameTo(outWebpFile)) {
+                tmpFile.copyTo(outWebpFile, overwrite = true)
+                tmpFile.delete()
+            }
 
             if (outWebpFile.exists() && outWebpFile.length() > 0) {
                 // Copy metadata to the newly generated WebP file
@@ -116,12 +135,32 @@ object WebPConverter {
                 }
                 return outWebpFile
             }
+        } catch (e: OutOfMemoryError) {
+            e.printStackTrace()
         } catch (e: Exception) {
             e.printStackTrace()
-            // Cleanup on failure
-            if (outWebpFile.exists()) outWebpFile.delete()
         }
-        
+
+        // Failure: leave the original untouched and clean up partial output
+        tmpFile.delete()
+        if (outWebpFile.exists() && outWebpFile.length() == 0L) outWebpFile.delete()
         return imageFile
+    }
+
+    /** Power-of-two downsample factor using ceiling division so decoded dimensions stay within WebP limits. */
+    internal fun computeSampleSize(width: Int, height: Int): Int {
+        var sample = 1
+        while (true) {
+            val scaledW = (width + sample - 1) / sample
+            val scaledH = (height + sample - 1) / sample
+            if (scaledW <= MAX_WEBP_DIMENSION &&
+                scaledH <= MAX_WEBP_DIMENSION &&
+                scaledW.toLong() * scaledH.toLong() <= MAX_DECODE_PIXELS
+            ) {
+                break
+            }
+            sample *= 2
+        }
+        return sample
     }
 }

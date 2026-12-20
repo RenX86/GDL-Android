@@ -2,6 +2,9 @@ package com.renx86.gdlapp.data
 
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -22,24 +25,26 @@ class CookiePreferences @Inject constructor(
         const val COOKIE_FILENAME = "cookies.txt"
     }
 
+    private val _loggedSites = MutableStateFlow(getLoggedSites())
+    val loggedSitesFlow: StateFlow<Set<String>> = _loggedSites.asStateFlow()
+
+    /** Defensive copy: never hands out SharedPreferences' internal set instance. */
     fun getLoggedSites(): Set<String> {
-        return prefs.getStringSet(KEY_LOGGED_SITES, emptySet()) ?: emptySet()
+        return (prefs.getStringSet(KEY_LOGGED_SITES, emptySet()) ?: emptySet()).toSet()
     }
 
     fun addLoggedSite(domain: String) {
-        val current = getLoggedSites().toMutableSet()
-        current.add(domain)
-        prefs.edit().putStringSet(KEY_LOGGED_SITES, current).apply()
+        setLoggedSites(getLoggedSites() + domain)
     }
-    
+
     fun removeLoggedSite(domain: String) {
-        val current = getLoggedSites().toMutableSet()
-        current.remove(domain)
-        prefs.edit().putStringSet(KEY_LOGGED_SITES, current).apply()
+        setLoggedSites(getLoggedSites() - domain)
     }
 
     fun setLoggedSites(sites: Set<String>) {
-        prefs.edit().putStringSet(KEY_LOGGED_SITES, sites).apply()
+        val copy = sites.toSet()
+        prefs.edit().putStringSet(KEY_LOGGED_SITES, copy.toMutableSet()).apply()
+        _loggedSites.value = copy
     }
 
     fun getUserAgent(): String? = prefs.getString(KEY_COOKIE_USER_AGENT, null)
@@ -50,10 +55,15 @@ class CookiePreferences @Inject constructor(
 
     fun clearAll() {
         prefs.edit().clear().apply()
+        _loggedSites.value = emptySet()
     }
 
     /** Returns the path where cookies.txt should be stored */
     fun getCookieFilePath(): String {
         return java.io.File(context.filesDir, COOKIE_FILENAME).absolutePath
+    }
+
+    fun refresh() {
+        _loggedSites.value = getLoggedSites()
     }
 }
