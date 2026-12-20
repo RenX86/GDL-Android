@@ -10,6 +10,12 @@ object DownloadStatus {
     const val COMPLETED = "COMPLETED"
     const val FAILED = "FAILED"
     const val CANCELLED = "CANCELLED"
+
+    fun isTerminal(status: String): Boolean =
+        status == COMPLETED || status == FAILED || status == CANCELLED
+
+    fun isActiveOrQueued(status: String): Boolean =
+        status == DOWNLOADING || status == QUEUED
 }
 
 @Entity(

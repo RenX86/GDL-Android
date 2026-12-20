@@ -24,7 +24,6 @@ object DatabaseModule {
             "gdl_database"
         )
         .addMigrations(AppDatabase.MIGRATION_1_2)
-        .fallbackToDestructiveMigration()
         .build()
     }
 
