@@ -1,5 +1,9 @@
 package com.renx86.gdlapp.ui
 
+import android.net.Uri
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -8,54 +12,65 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.renx86.gdlapp.data.CookiePreferences
-import com.renx86.gdlapp.data.DownloadPreferences
-import com.renx86.gdlapp.data.ThemePreferences
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.renx86.gdlapp.ui.theme.NeoBackground
-import com.renx86.gdlapp.ui.theme.NeoBorder
+import com.renx86.gdlapp.ui.theme.NeoText
+import com.renx86.gdlapp.viewmodel.SettingsViewModel
+import com.renx86.gdlapp.viewmodel.UpdateViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
+
+private val QUICK_LOGIN_SITES = listOf(
+    "Twitter" to "https://twitter.com/i/flow/login",
+    "Instagram" to "https://www.instagram.com/accounts/login/",
+    "Pixiv" to "https://accounts.pixiv.net/login",
+    "Reddit" to "https://www.reddit.com/login/"
+)
 
 @Composable
 fun SettingsScreen(
-    updateViewModel: com.renx86.gdlapp.viewmodel.UpdateViewModel,
-    settingsViewModel: com.renx86.gdlapp.viewmodel.SettingsViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
+    updateViewModel: UpdateViewModel,
+    settingsViewModel: SettingsViewModel = hiltViewModel(),
     onLoginToSite: (String) -> Unit = {},
     onManageArchive: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val compressionState by settingsViewModel.compressionState.collectAsState()
-    val engineUpdateState by settingsViewModel.engineUpdateState.collectAsState()
-    val currentEngineVersion by settingsViewModel.currentEngineVersion.collectAsState()
-    val isCustomEngine by settingsViewModel.isCustomEngine.collectAsState()
-    val autoCheckEngineUpdates by settingsViewModel.autoCheckEngineUpdates.collectAsState()
-    val prefs = remember { DownloadPreferences(context) }
-    val cookiePrefs = remember { CookiePreferences(context) }
-    val themePrefs = remember { ThemePreferences(context) }
-    val compPrefs = remember { com.renx86.gdlapp.data.CompressionPreferences(context) }
-    
-    var currentMode by remember { mutableStateOf(themePrefs.getThemeMode()) }
-    var currentStyle by remember { mutableStateOf(themePrefs.getThemeStyle()) }
-    var downloadPath by remember { mutableStateOf(prefs.getDownloadPath()) }
-    var isHiddenFolderEnabled by remember { mutableStateOf(prefs.isHiddenFolderEnabled()) }
-    
-    var autoConvertWebp by remember { mutableStateOf(compPrefs.isAutoConvertEnabled()) }
-    var webpQuality by remember { mutableStateOf(compPrefs.getWebpQuality().toFloat()) }
-    var keepOriginalFiles by remember { mutableStateOf(compPrefs.isKeepOriginalEnabled()) }
-    
-    var isDeduplicationEnabled by remember { mutableStateOf(prefs.isDeduplicationEnabled()) }
     val scope = rememberCoroutineScope()
+
+    val compressionState by settingsViewModel.compressionState.collectAsStateWithLifecycle()
+    val engineUpdateState by settingsViewModel.engineUpdateState.collectAsStateWithLifecycle()
+    val currentEngineVersion by settingsViewModel.currentEngineVersion.collectAsStateWithLifecycle()
+    val isCustomEngine by settingsViewModel.isCustomEngine.collectAsStateWithLifecycle()
+    val autoCheckEngineUpdates by settingsViewModel.autoCheckEngineUpdates.collectAsStateWithLifecycle()
+
+    val currentMode by settingsViewModel.themeMode.collectAsStateWithLifecycle()
+    val currentStyle by settingsViewModel.themeStyle.collectAsStateWithLifecycle()
+    val downloadPath by settingsViewModel.downloadPath.collectAsStateWithLifecycle()
+    val isHiddenFolderEnabled by settingsViewModel.hiddenFolderEnabled.collectAsStateWithLifecycle()
+    val isDeduplicationEnabled by settingsViewModel.deduplicationEnabled.collectAsStateWithLifecycle()
+    val autoConvertWebp by settingsViewModel.autoConvertWebp.collectAsStateWithLifecycle()
+    val keepOriginalFiles by settingsViewModel.keepOriginalFiles.collectAsStateWithLifecycle()
+    val webpQuality by settingsViewModel.webpQuality.collectAsStateWithLifecycle()
+    val loggedSites by settingsViewModel.loggedSites.collectAsStateWithLifecycle()
+
+    // Tracks pending hidden-folder toggle across activity recreation while SAF picker is open
+    var pendingHiddenToggle by rememberSaveable { mutableStateOf<Boolean?>(null) }
 
     val versionName = remember {
         try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "Unknown"
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             "Unknown"
         }
     }
@@ -63,15 +78,15 @@ fun SettingsScreen(
     val directoryPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
         onResult = { uri ->
+            val pendingHidden = pendingHiddenToggle
+            pendingHiddenToggle = null
             if (uri != null) {
-                // Keep permission to write to this folder across app restarts
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-                val uriString = uri.toString()
-                prefs.setDownloadPath(uriString)
-                downloadPath = uriString
+                val granted = settingsViewModel.setDownloadFolder(uri)
+                if (granted && pendingHidden != null) {
+                    settingsViewModel.setHiddenFolderEnabled(pendingHidden)
+                } else if (!granted) {
+                    Toast.makeText(context, "Could not persist permission for selected folder", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     )
@@ -80,8 +95,9 @@ fun SettingsScreen(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
         onResult = { uri ->
             if (uri != null) {
-                val success = com.renx86.gdlapp.util.BackupManager.exportBackup(context, uri)
-                android.widget.Toast.makeText(context, if (success) "Backup Saved!" else "Backup Failed", android.widget.Toast.LENGTH_SHORT).show()
+                settingsViewModel.exportBackup(uri) { success ->
+                    Toast.makeText(context, if (success) "Backup Saved!" else "Backup Failed", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     )
@@ -90,103 +106,113 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri ->
             if (uri != null) {
-                val success = com.renx86.gdlapp.util.BackupManager.importBackup(context, uri)
-                if (success) {
-                    android.widget.Toast.makeText(context, "Settings Restored!", android.widget.Toast.LENGTH_SHORT).show()
-                    (context as? android.app.Activity)?.recreate()
-                } else {
-                    android.widget.Toast.makeText(context, "Restore Failed", android.widget.Toast.LENGTH_SHORT).show()
+                settingsViewModel.importBackup(uri) { success ->
+                    Toast.makeText(
+                        context,
+                        if (success) "Settings Restored!" else "Restore Failed",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }
     )
-
-    // Cookie state
-    var loggedSites by remember { mutableStateOf(cookiePrefs.getLoggedSites()) }
 
     var totalFiles by remember { mutableIntStateOf(0) }
     var totalSize by remember { mutableLongStateOf(0L) }
     var isCalculatingStats by remember { mutableStateOf(false) }
 
-    // Calculate stats async
+    // Reset cached folder statistics whenever the user changes the download directory
+    LaunchedEffect(downloadPath) {
+        totalFiles = 0
+        totalSize = 0L
+        isCalculatingStats = false
+    }
+
+    // Calculate stats asynchronously using fast DocumentsContract cursor queries
     LaunchedEffect(downloadPath, isCalculatingStats) {
         if (!isCalculatingStats) return@LaunchedEffect
-        
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val (fCount, sSum) = withContext(Dispatchers.IO) {
             try {
                 if (downloadPath.startsWith("content://")) {
-                    val uri = android.net.Uri.parse(downloadPath)
-                    val docFile = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)
-                    if (docFile != null && docFile.exists()) {
-                        var fCount = 0
-                        var sSum = 0L
-                        fun walk(dir: androidx.documentfile.provider.DocumentFile) {
-                            for (child in dir.listFiles()) {
-                                if (child.isDirectory) walk(child)
-                                else {
-                                    fCount++
-                                    sSum += child.length()
+                    val treeUri = Uri.parse(downloadPath)
+                    val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+                    val projection = arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE
+                    )
+                    var files = 0
+                    var bytes = 0L
+                    val queue = ArrayDeque<String>()
+                    queue.add(rootId)
+                    while (queue.isNotEmpty()) {
+                        val parentId = queue.removeFirst()
+                        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
+                        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+                            while (c.moveToNext()) {
+                                val id = c.getString(0) ?: continue
+                                val mime = c.getString(1)
+                                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                    queue.add(id)
+                                } else {
+                                    files++
+                                    if (!c.isNull(2)) bytes += c.getLong(2)
                                 }
                             }
                         }
-                        walk(docFile)
-                        totalFiles = fCount
-                        totalSize = sSum
                     }
+                    files to bytes
                 } else {
-                    val dir = java.io.File(downloadPath)
+                    val dir = File(downloadPath)
                     if (dir.exists()) {
-                        totalFiles = dir.walkTopDown().count { it.isFile }
-                        totalSize = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-                    }
+                        var files = 0
+                        var bytes = 0L
+                        dir.walkTopDown().filter { it.isFile }.forEach {
+                            files++
+                            bytes += it.length()
+                        }
+                        files to bytes
+                    } else 0 to 0L
                 }
-            } catch (e: Exception) {
-                totalFiles = 0
-                totalSize = 0L
+            } catch (_: Exception) {
+                0 to 0L
             }
         }
+        totalFiles = fCount
+        totalSize = sSum
         isCalculatingStats = false
     }
 
     val totalSizeMB = totalSize / 1024 / 1024
 
-    // Make SAF string readable
-    val displayPath = if (downloadPath.startsWith("content://")) {
-        try {
-            val uri = android.net.Uri.parse(downloadPath)
-            android.net.Uri.decode(uri.path)?.removePrefix("/tree/")?.replace(":", " > ") ?: downloadPath
-        } catch (e: Exception) {
+    val displayPath = remember(downloadPath) {
+        if (downloadPath.startsWith("content://")) {
+            try {
+                val uri = Uri.parse(downloadPath)
+                Uri.decode(uri.path)?.removePrefix("/tree/")?.replace(":", " > ") ?: downloadPath
+            } catch (_: Exception) {
+                downloadPath
+            }
+        } else {
             downloadPath
         }
-    } else {
-        downloadPath
     }
-
-    // Popular sites for quick-login
-    val quickSites = listOf(
-        "Twitter" to "https://twitter.com/i/flow/login",
-        "Instagram" to "https://www.instagram.com/accounts/login/",
-        "Pixiv" to "https://accounts.pixiv.net/login",
-        "Reddit" to "https://www.reddit.com/login/"
-    )
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(NeoBackground)
             .padding(horizontal = 24.dp),
-        contentPadding = PaddingValues(top = 24.dp, bottom = 80.dp),
+        contentPadding = PaddingValues(top = 16.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
-        // ---- TITLE ----
         item {
-            Spacer(modifier = Modifier.height(24.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "SETTINGS",
                     style = MaterialTheme.typography.displayMedium.copy(
                         fontWeight = FontWeight.Black,
-                        color = NeoBorder
+                        color = NeoText
                     )
                 )
             }
@@ -203,8 +229,8 @@ fun SettingsScreen(
             SettingsAppearanceSection(
                 currentStyle = currentStyle,
                 currentMode = currentMode,
-                themePrefs = themePrefs,
-                context = context
+                onStyleSelected = { settingsViewModel.setThemeStyle(it) },
+                onModeSelected = { settingsViewModel.setThemeMode(it) }
             )
         }
 
@@ -215,21 +241,48 @@ fun SettingsScreen(
                 totalSizeMB = totalSizeMB,
                 isCalculating = isCalculatingStats,
                 onCalculateRequest = { isCalculatingStats = true },
-                directoryPickerLauncher = directoryPickerLauncher,
+                onPickFolder = {
+                    pendingHiddenToggle = null
+                    scope.launch {
+                        val initialUri = withContext(Dispatchers.IO) {
+                            try {
+                                val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                                val folderName = if (isHiddenFolderEnabled) ".GDL" else "GDL"
+                                File(publicDownloads, folderName).mkdirs()
+                                Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2F$folderName")
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                        try {
+                            directoryPickerLauncher.launch(initialUri)
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "No folder picker available on this device", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
                 isHiddenEnabled = isHiddenFolderEnabled,
                 onHiddenToggled = { enabled ->
-                    prefs.setHiddenFolderEnabled(enabled)
-                    isHiddenFolderEnabled = enabled
-                    
-                    // Create the folder immediately so it exists for the picker
-                    val publicDownloads = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
-                    val folderName = if (enabled) ".GDL" else "GDL"
-                    val folder = java.io.File(publicDownloads, folderName)
-                    folder.mkdirs()
-                    
-                    // Launch the picker to get SAF permission for the new folder
-                    val uriString = "content://com.android.externalstorage.documents/document/primary%3ADownload%2F$folderName"
-                    directoryPickerLauncher.launch(android.net.Uri.parse(uriString))
+                    if (enabled == isHiddenFolderEnabled) return@SettingsStorageSection
+                    pendingHiddenToggle = enabled
+                    scope.launch {
+                        val initialUri = withContext(Dispatchers.IO) {
+                            try {
+                                val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                                val folderName = if (enabled) ".GDL" else "GDL"
+                                File(publicDownloads, folderName).mkdirs()
+                                Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2F$folderName")
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                        try {
+                            directoryPickerLauncher.launch(initialUri)
+                        } catch (_: Exception) {
+                            pendingHiddenToggle = null
+                            Toast.makeText(context, "No folder picker available on this device", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
             )
         }
@@ -237,10 +290,7 @@ fun SettingsScreen(
         item {
             SettingsDeduplicationSection(
                 isDeduplicationEnabled = isDeduplicationEnabled,
-                onDeduplicationToggled = {
-                    isDeduplicationEnabled = it
-                    prefs.setDeduplicationEnabled(it)
-                },
+                onDeduplicationToggled = { settingsViewModel.setDeduplicationEnabled(it) },
                 onManageArchive = onManageArchive
             )
         }
@@ -248,33 +298,29 @@ fun SettingsScreen(
         item {
             SettingsAuthSection(
                 loggedSites = loggedSites,
-                quickSites = quickSites,
+                quickSites = QUICK_LOGIN_SITES,
                 onLoginToSite = onLoginToSite,
-                cookiePrefs = cookiePrefs,
-                context = context,
-                onCookiesUpdated = {
-                    loggedSites = cookiePrefs.getLoggedSites()
-                }
+                onRemoveSite = { site -> settingsViewModel.removeSite(site) },
+                onClearAllCookies = {
+                    settingsViewModel.clearAllCookies {
+                        Toast.makeText(context, "All cookies and WebView sessions cleared", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onImportPastedCookies = { text, onResult ->
+                    settingsViewModel.importPastedCookies(text, onResult)
+                },
+                context = context
             )
         }
 
         item {
             SettingsCompressionSection(
                 autoConvert = autoConvertWebp,
-                onAutoConvertChange = { 
-                    autoConvertWebp = it
-                    compPrefs.setAutoConvertEnabled(it)
-                },
-                quality = webpQuality,
-                onQualityChange = { 
-                    webpQuality = it
-                    compPrefs.setWebpQuality(it.toInt())
-                },
+                onAutoConvertChange = { settingsViewModel.setAutoConvertWebp(it) },
+                quality = webpQuality.toFloat(),
+                onQualityChange = { settingsViewModel.setWebpQuality(it.toInt()) },
                 keepOriginal = keepOriginalFiles,
-                onKeepOriginalChange = {
-                    keepOriginalFiles = it
-                    compPrefs.setKeepOriginalEnabled(it)
-                },
+                onKeepOriginalChange = { settingsViewModel.setKeepOriginalFiles(it) },
                 compressionState = compressionState,
                 onCompressExistingClick = { settingsViewModel.compressExistingLibrary() }
             )
@@ -283,7 +329,7 @@ fun SettingsScreen(
         item {
             SettingsBackupSection(
                 onBackupClick = {
-                    val dateStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                    val dateStr = LocalDate.now().toString()
                     backupLauncher.launch("GDL_Backup_$dateStr.gdl.bkp")
                 },
                 onRestoreClick = {

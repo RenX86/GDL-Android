@@ -1,30 +1,29 @@
 package com.renx86.gdlapp.ui
 
-import android.content.Context
-import android.database.sqlite.SQLiteDatabase
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.renx86.gdlapp.ui.theme.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
+import com.renx86.gdlapp.viewmodel.ArchiveManagerViewModel
 
 /**
  * Represents one row from gallery-dl's archive database.
@@ -33,14 +32,12 @@ import java.io.File
  * underscore to split into extractor vs id for display purposes.
  */
 data class ArchiveEntry(val entry: String) {
-    /** The extractor/category prefix (e.g. "twitter", "reddit") */
     val extractor: String
         get() {
             val idx = entry.indexOf('_')
             return if (idx > 0) entry.substring(0, idx) else "unknown"
         }
 
-    /** The ID portion after the extractor prefix */
     val id: String
         get() {
             val idx = entry.indexOf('_')
@@ -50,55 +47,90 @@ data class ArchiveEntry(val entry: String) {
 
 @Composable
 fun ArchiveManagerScreen(
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    viewModel: ArchiveManagerViewModel = hiltViewModel()
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
-    var entries by remember { mutableStateOf<List<ArchiveEntry>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-
-    LaunchedEffect(Unit) {
-        entries = loadArchiveEntries(context)
-        isLoading = false
-    }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    val entries by viewModel.entries.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
 
     val filteredEntries = remember(entries, searchQuery) {
-        entries.filter {
-            it.entry.contains(searchQuery, ignoreCase = true)
-        }
+        if (searchQuery.isBlank()) entries
+        else entries.filter { it.entry.contains(searchQuery, ignoreCase = true) }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            containerColor = NeoTheme.colors.surface,
+            title = {
+                Text(
+                    if (searchQuery.isBlank()) "CLEAR ENTIRE ARCHIVE?" else "CLEAR FILTERED ENTRIES?",
+                    fontWeight = FontWeight.Black,
+                    color = NeoText
+                )
+            },
+            text = {
+                Text(
+                    if (searchQuery.isBlank()) {
+                        "This deletes all ${entries.size} deduplication entries. Previously downloaded posts will be downloaded again if re-enqueued."
+                    } else {
+                        "Delete ${filteredEntries.size} matching archive entries?"
+                    },
+                    color = NeoTextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    if (searchQuery.isBlank()) {
+                        viewModel.clearAll()
+                    } else {
+                        viewModel.deleteEntries(filteredEntries.map { it.entry })
+                    }
+                }) {
+                    Text("DELETE", fontWeight = FontWeight.Black, color = NeoText)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("CANCEL", fontWeight = FontWeight.Bold, color = NeoTextSecondary)
+                }
+            }
+        )
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(NeoBackground)
+            .imePadding()
     ) {
         // App Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp)
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Default.ArrowBack,
-                contentDescription = "Back",
-                tint = NeoBorder,
-                modifier = Modifier
-                    .size(32.dp)
-                    .clickable { onNavigateBack() }
-            )
-            Spacer(modifier = Modifier.width(16.dp))
+            IconButton(onClick = onNavigateBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = NeoText
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 "ARCHIVE MANAGER",
                 fontWeight = FontWeight.Black,
                 fontSize = 24.sp,
-                color = NeoBorder
+                color = NeoText
             )
         }
-        
+
         // Search & Stats
         Column(modifier = Modifier.padding(horizontal = 16.dp)) {
             Text("SEARCH IDs OR EXTRACTORS", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = NeoTextSecondary)
@@ -106,9 +138,11 @@ fun ArchiveManagerScreen(
             NeoTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = "e.g. twitter, 123456"
+                placeholder = "e.g. twitter, 123456",
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
             )
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -121,28 +155,24 @@ fun ArchiveManagerScreen(
                     color = NeoTextSecondary
                 )
                 if (filteredEntries.isNotEmpty()) {
-                    Text(
-                        "CLEAR ALL",
-                        fontWeight = FontWeight.Black,
-                        fontSize = 12.sp,
-                        color = androidx.compose.ui.graphics.Color.Red,
-                        modifier = Modifier.clickable {
-                            if (searchQuery.isEmpty()) {
-                                entries = emptyList()
-                                scope.launch { clearAllArchive(context) }
-                            } else {
-                                val toDelete = filteredEntries.map { it.entry }
-                                entries = entries.filterNot { it.entry in toDelete }
-                                scope.launch {
-                                    toDelete.forEach { deleteArchiveEntry(context, it) }
-                                }
-                            }
-                        }
-                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable(role = Role.Button) { showClearConfirm = true }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "CLEAR ALL",
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp,
+                            color = if (NeoTheme.colors.isMonochrome) NeoText else NeoPink
+                        )
+                    }
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            Divider(color = NeoBorder, thickness = 2.dp)
+            Spacer(modifier = Modifier.height(4.dp))
+            HorizontalDivider(color = NeoBorder, thickness = 2.dp)
         }
 
         val state = if (isLoading) 0 else if (entries.isEmpty()) 1 else 2
@@ -160,8 +190,10 @@ fun ArchiveManagerScreen(
                 }
                 2 -> {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 80.dp, top = 16.dp, start = 16.dp, end = 16.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .navigationBarsPadding(),
+                        contentPadding = PaddingValues(bottom = 24.dp, top = 16.dp, start = 16.dp, end = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         items(filteredEntries, key = { it.entry }) { entry ->
@@ -185,23 +217,18 @@ fun ArchiveManagerScreen(
                                         text = entry.id,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 16.sp,
-                                        color = NeoBorder
+                                        color = NeoText
                                     )
                                 }
-                                
-                                IconButton(
-                                    onClick = {
-                                        val entryToDelete = entry.entry
-                                        entries = entries.filter { it.entry != entryToDelete }
-                                        scope.launch {
-                                            deleteArchiveEntry(context, entryToDelete)
-                                        }
-                                    },
+
+                                Box(
                                     modifier = Modifier
-                                        .neoBrutalist(backgroundColor = androidx.compose.ui.graphics.Color.Red, shadowOffset = 2.dp)
-                                        .size(40.dp)
+                                        .size(48.dp)
+                                        .neoBrutalist(backgroundColor = NeoPink, shadowOffset = 2.dp)
+                                        .clickable(role = Role.Button) { viewModel.deleteEntry(entry.entry) },
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = androidx.compose.ui.graphics.Color.White)
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete entry", tint = NeoOnAccent)
                                 }
                             }
                         }
@@ -209,59 +236,5 @@ fun ArchiveManagerScreen(
                 }
             }
         }
-    }
-}
-
-/**
- * Load all entries from gallery-dl's archive database.
- * The actual schema is: table "archive", column "entry TEXT PRIMARY KEY".
- * gallery-dl may create the table WITHOUT ROWID, so we query by entry directly.
- */
-private suspend fun loadArchiveEntries(context: Context): List<ArchiveEntry> = withContext(Dispatchers.IO) {
-    val dbFile = File(context.filesDir, "archive.sqlite3")
-    if (!dbFile.exists()) return@withContext emptyList()
-
-    val entries = mutableListOf<ArchiveEntry>()
-    try {
-        val db = SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
-        // Check if table 'archive' exists
-        val cursor = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='archive'", null)
-        val tableExists = cursor.moveToFirst()
-        cursor.close()
-
-        if (tableExists) {
-            val rows = db.rawQuery("SELECT entry FROM archive ORDER BY entry", null)
-            while (rows.moveToNext()) {
-                val entry = rows.getString(0) ?: continue
-                entries.add(ArchiveEntry(entry))
-            }
-            rows.close()
-        }
-        db.close()
-    } catch (e: Exception) {
-        e.printStackTrace()
-    }
-    return@withContext entries
-}
-
-/**
- * Delete a single entry from the archive by its entry key.
- */
-private suspend fun deleteArchiveEntry(context: Context, entry: String) = withContext(Dispatchers.IO) {
-    val dbFile = File(context.filesDir, "archive.sqlite3")
-    if (!dbFile.exists()) return@withContext
-    try {
-        val db = SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
-        db.delete("archive", "entry = ?", arrayOf(entry))
-        db.close()
-    } catch (e: Exception) {
-        e.printStackTrace()
-    }
-}
-
-private suspend fun clearAllArchive(context: Context) = withContext(Dispatchers.IO) {
-    val dbFile = File(context.filesDir, "archive.sqlite3")
-    if (dbFile.exists()) {
-        dbFile.delete()
     }
 }

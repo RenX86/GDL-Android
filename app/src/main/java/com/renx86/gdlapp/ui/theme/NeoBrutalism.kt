@@ -10,10 +10,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,15 +31,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.composed
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 // ---- NEOBRUTALISM COLORS ----
 val NeoBackground: Color @Composable get() = NeoTheme.colors.background
@@ -43,27 +47,36 @@ val NeoPink: Color @Composable get() = NeoTheme.colors.pink
 val NeoBlue: Color @Composable get() = NeoTheme.colors.blue
 val NeoGreen: Color @Composable get() = NeoTheme.colors.green
 val NeoOrange: Color @Composable get() = NeoTheme.colors.orange
-val NeoPurple: Color @Composable get() = if (NeoTheme.colors.isDark) Color(0xFF9F75D8) else Color(0xFFD8B4FE)
+val NeoPurple: Color
+    @Composable get() = when {
+        NeoTheme.colors.isMonochrome -> NeoTheme.colors.yellow
+        NeoTheme.colors.isDark -> Color(0xFFB794F4)
+        else -> Color(0xFFD8B4FE)
+    }
 val NeoBorder: Color @Composable get() = NeoTheme.colors.border
 val NeoText: Color @Composable get() = NeoTheme.colors.text
 val NeoTextSecondary: Color @Composable get() = NeoTheme.colors.textSecondary
+val NeoOnAccent: Color @Composable get() = NeoTheme.colors.onAccent
 
 // ---- MODIFIER FOR THE HARD SHADOW & BORDER ----
+@Composable
 fun Modifier.neoBrutalist(
     backgroundColor: Color,
     borderWidth: Dp = 3.dp,
     shadowOffset: Dp = 6.dp,
     shadowColor: Color? = null
-): Modifier = composed {
+): Modifier {
     val actualShadowColor = shadowColor ?: NeoTheme.colors.shadow
     val actualBorderColor = NeoBorder
-    this
+    return this
         .drawBehind {
-            drawRect(
-                color = actualShadowColor,
-                topLeft = Offset(shadowOffset.toPx(), shadowOffset.toPx()),
-                size = size
-            )
+            if (shadowOffset > 0.dp) {
+                drawRect(
+                    color = actualShadowColor,
+                    topLeft = Offset(shadowOffset.toPx(), shadowOffset.toPx()),
+                    size = size
+                )
+            }
         }
         .background(backgroundColor)
         .border(borderWidth, actualBorderColor)
@@ -78,14 +91,12 @@ fun NeoButton(
     color: Color = NeoYellow,
     enabled: Boolean = true
 ) {
-    // Detect if button is pressed to create a satisfying "click down" effect
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    
-    // When pressed, the shadow disappears and the button shifts down/right
+
     val targetOffset = if (isPressed && enabled) 6.dp else 0.dp
-    val targetShadow = if (isPressed && enabled) 0.dp else 6.dp
-    
+    val targetShadow = if (!enabled || isPressed) 0.dp else 6.dp
+
     val offset by animateDpAsState(
         targetValue = targetOffset,
         animationSpec = spring(dampingRatio = 0.4f, stiffness = 800f),
@@ -102,12 +113,19 @@ fun NeoButton(
         animationSpec = tween(150),
         label = "btnBgColor"
     )
+    val isSurfaceFill = color == NeoTheme.colors.surface || color == NeoTheme.colors.background
+    val labelColor = when {
+        !enabled -> NeoTextSecondary
+        isSurfaceFill -> NeoText
+        else -> NeoOnAccent
+    }
 
     Box(
         modifier = modifier
-            .offset(x = offset, y = offset) // Move the button itself
+            .graphicsLayer { alpha = if (enabled) 1f else 0.6f }
+            .offset(x = offset, y = offset)
             .neoBrutalist(
-                backgroundColor = bgColor, 
+                backgroundColor = bgColor,
                 shadowOffset = shadow
             )
             .clickable(
@@ -122,7 +140,7 @@ fun NeoButton(
     ) {
         Text(
             text = text.uppercase(),
-            color = NeoBorder,
+            color = labelColor,
             fontWeight = FontWeight.Black,
             style = MaterialTheme.typography.titleMedium
         )
@@ -136,10 +154,14 @@ fun NeoTextField(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
-    trailingIcon: @Composable (() -> Unit)? = null
+    trailingIcon: @Composable (() -> Unit)? = null,
+    singleLine: Boolean = true,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    
+
     val bgColor by animateColorAsState(
         targetValue = if (isFocused) NeoTheme.colors.yellow else NeoTheme.colors.surface,
         animationSpec = tween(200),
@@ -150,6 +172,8 @@ fun NeoTextField(
         animationSpec = tween(200),
         label = "tfShadow"
     )
+    val fgColor = if (isFocused) NeoOnAccent else NeoText
+    val placeholderColor = if (isFocused) NeoOnAccent.copy(alpha = 0.65f) else NeoTextSecondary
 
     Box(
         modifier = modifier
@@ -157,26 +181,40 @@ fun NeoTextField(
             .padding(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(modifier = Modifier.weight(1f)) {
-                if (value.isEmpty()) {
-                    Text(text = placeholder, color = NeoTextSecondary, fontWeight = FontWeight.Bold)
-                }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        color = NeoBorder,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    cursorBrush = SolidColor(NeoBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { isFocused = it.isFocused }
-                )
-            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = singleLine,
+                maxLines = maxLines,
+                keyboardOptions = keyboardOptions,
+                keyboardActions = keyboardActions,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = fgColor,
+                    fontWeight = FontWeight.Bold
+                ),
+                cursorBrush = SolidColor(fgColor),
+                decorationBox = { innerTextField ->
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        if (value.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                color = placeholderColor,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = maxLines
+                            )
+                        }
+                        innerTextField()
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .onFocusChanged { isFocused = it.isFocused }
+            )
             if (trailingIcon != null) {
                 Spacer(modifier = Modifier.width(8.dp))
-                trailingIcon()
+                CompositionLocalProvider(LocalContentColor provides fgColor) {
+                    trailingIcon()
+                }
             }
         }
     }
@@ -199,61 +237,71 @@ fun NeoCollapsibleCard(
         animationSpec = tween(durationMillis = 250),
         label = "chevron"
     )
+    val isSurfaceFill = backgroundColor == NeoTheme.colors.surface || backgroundColor == NeoTheme.colors.background
+    val contentFgColor = if (isSurfaceFill) NeoText else NeoOnAccent
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .neoBrutalist(backgroundColor = backgroundColor, shadowOffset = 8.dp)
     ) {
-        Column {
-            // Header row — always visible, clickable to toggle
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button) { expanded = !expanded }
-                    .semantics {
-                        stateDescription = if (expanded) "Expanded" else "Collapsed"
-                    }
-                    .padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                icon()
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    title,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 20.sp,
-                    color = NeoBorder
-                )
-                if (titleTrailing != null) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    titleTrailing()
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    "▼",
-                    fontSize = 20.sp,
-                    color = NeoBorder,
+        CompositionLocalProvider(LocalContentColor provides contentFgColor) {
+            Column {
+                // Header row — always visible, clickable to toggle
+                Row(
                     modifier = Modifier
-                        .graphicsLayer { rotationZ = chevronRotation }
-                        .clearAndSetSemantics { }
-                )
-            }
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button) { expanded = !expanded }
+                        .semantics {
+                            stateDescription = if (expanded) "Expanded" else "Collapsed"
+                        }
+                        .padding(20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    icon()
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            title,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 20.sp,
+                            color = contentFgColor,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (titleTrailing != null) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            titleTrailing()
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        "▼",
+                        fontSize = 20.sp,
+                        color = contentFgColor,
+                        modifier = Modifier
+                            .graphicsLayer { rotationZ = chevronRotation }
+                            .clearAndSetSemantics { }
+                    )
+                }
 
-            // Animated content area
-            androidx.compose.animation.AnimatedVisibility(
-                visible = expanded,
-                enter = androidx.compose.animation.expandVertically(
-                    animationSpec = tween(250)
-                ),
-                exit = androidx.compose.animation.shrinkVertically(
-                    animationSpec = tween(250)
-                )
-            ) {
-                Column(
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
-                    content = content
-                )
+                // Animated content area
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = expanded,
+                    enter = androidx.compose.animation.expandVertically(
+                        animationSpec = tween(250)
+                    ),
+                    exit = androidx.compose.animation.shrinkVertically(
+                        animationSpec = tween(250)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
+                        content = content
+                    )
+                }
             }
         }
     }
@@ -274,7 +322,7 @@ fun <T> NeoSegmentedToggle(
     ) {
         options.forEach { option ->
             val isSelected = option == selectedOption
-            
+
             val bgColor by animateColorAsState(
                 targetValue = if (isSelected) NeoYellow else NeoTheme.colors.surface,
                 animationSpec = tween(150),
@@ -294,12 +342,17 @@ fun <T> NeoSegmentedToggle(
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
                     .neoBrutalist(
                         backgroundColor = bgColor,
                         borderWidth = borderWidth,
                         shadowOffset = shadowOffset
                     )
-                    .clickable { onOptionSelected(option) }
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.RadioButton,
+                        onClick = { onOptionSelected(option) }
+                    )
                     .padding(vertical = 10.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -307,7 +360,7 @@ fun <T> NeoSegmentedToggle(
                     text = label(option),
                     fontWeight = if (isSelected) FontWeight.Black else FontWeight.Bold,
                     fontSize = 12.sp,
-                    color = NeoBorder
+                    color = if (isSelected) NeoOnAccent else NeoText
                 )
             }
         }

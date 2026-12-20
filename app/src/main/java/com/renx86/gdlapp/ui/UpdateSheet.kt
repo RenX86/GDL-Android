@@ -2,13 +2,19 @@ package com.renx86.gdlapp.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -16,6 +22,7 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -29,13 +36,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.renx86.gdlapp.ui.theme.*
-import com.renx86.gdlapp.viewmodel.UpdateState
-import com.renx86.gdlapp.viewmodel.UpdateViewModel
-import com.renx86.gdlapp.util.ApkInstaller
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.renx86.gdlapp.ui.theme.*
+import com.renx86.gdlapp.util.ApkInstaller
+import com.renx86.gdlapp.util.OriginAndUrlValidator
+import com.renx86.gdlapp.viewmodel.UpdateState
+import com.renx86.gdlapp.viewmodel.UpdateViewModel
+import java.io.File
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,27 +54,24 @@ fun UpdateSheet(
     viewModel: UpdateViewModel,
     onDismiss: () -> Unit
 ) {
-    val state by viewModel.state.collectAsState()
+    val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
     // True only while the user is in system settings granting "install unknown apps"
-    var awaitingPermission by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var awaitingPermission by rememberSaveable { mutableStateOf(false) }
 
-    val tryInstall: (java.io.File) -> Unit = { apk ->
+    val tryInstall: (File) -> Unit = { apk ->
         if (!ApkInstaller.canInstallUnknownApps(context)) {
             awaitingPermission = true
             ApkInstaller.openInstallPermissionSettings(context)
         } else {
-            ApkInstaller.launchInstaller(context, apk)
+            ApkInstaller.launchInstaller(context, apk).onFailure { err ->
+                Toast.makeText(context, err.message ?: "Unable to open installer", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
-    // Removed auto-launch to prevent infinite popping up when returning from installer.
-    // User must click 'OPEN INSTALLER' manually.
-
-    // Only resume the install if we're coming back from the permission settings screen.
-    // Returning after cancelling the installer itself must NOT relaunch it.
     val latestState by rememberUpdatedState(state)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -71,7 +79,9 @@ fun UpdateSheet(
                 awaitingPermission = false
                 val ready = latestState as? UpdateState.ReadyToInstall
                 if (ready != null && ApkInstaller.canInstallUnknownApps(context)) {
-                    ApkInstaller.launchInstaller(context, ready.apk)
+                    ApkInstaller.launchInstaller(context, ready.apk).onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Unable to open installer", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
@@ -89,15 +99,16 @@ fun UpdateSheet(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(24.dp)
         ) {
             AnimatedContent(
                 targetState = state,
                 transitionSpec = {
                     if (initialState::class == targetState::class) {
-                        androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                        EnterTransition.None togetherWith ExitTransition.None
                     } else {
-                        androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300)) togetherWith androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300))
+                        fadeIn(tween(300)) togetherWith fadeOut(tween(300))
                     }
                 },
                 label = "UpdateStateContent",
@@ -105,39 +116,41 @@ fun UpdateSheet(
             ) { currentState ->
                 when (currentState) {
                     is UpdateState.Idle, is UpdateState.UpToDate, is UpdateState.Checking -> {
-                        // These states usually mean the sheet shouldn't be open,
-                        // but we handle Checking here in case it was opened manually.
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp)
                         ) {
                             if (currentState is UpdateState.Checking) {
-                                CircularProgressIndicator(color = NeoBorder, strokeWidth = 4.dp)
+                                CircularProgressIndicator(color = NeoText, strokeWidth = 4.dp)
                                 Spacer(modifier = Modifier.height(16.dp))
-                                Text("Checking for updates...", fontWeight = FontWeight.Bold)
+                                Text("Checking for updates...", fontWeight = FontWeight.Bold, color = NeoText)
                             } else {
                                 Icon(Icons.Default.CheckCircle, contentDescription = null, tint = NeoGreen, modifier = Modifier.size(64.dp))
                                 Spacer(modifier = Modifier.height(16.dp))
-                                Text("You're up to date!", fontWeight = FontWeight.Black, fontSize = 24.sp, color = NeoBorder)
+                                Text("You're up to date!", fontWeight = FontWeight.Black, fontSize = 24.sp, color = NeoText)
                                 Spacer(modifier = Modifier.height(32.dp))
                                 NeoButton(text = "Close", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
                             }
                         }
                     }
-                    
+
                     is UpdateState.Available -> {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Update, contentDescription = null, tint = NeoBorder, modifier = Modifier.size(48.dp))
+                                Icon(Icons.Default.Update, contentDescription = null, tint = NeoText, modifier = Modifier.size(48.dp))
                                 Spacer(modifier = Modifier.width(16.dp))
                                 Column {
-                                    Text("UPDATE AVAILABLE", fontWeight = FontWeight.Black, fontSize = 24.sp, color = NeoBorder)
-                                    Text("v${currentState.info.version.removePrefix("v")} • ${String.format("%.1f", currentState.info.apkSizeBytes / 1024f / 1024f)} MB", fontWeight = FontWeight.Bold, color = NeoTextSecondary)
+                                    Text("UPDATE AVAILABLE", fontWeight = FontWeight.Black, fontSize = 24.sp, color = NeoText)
+                                    Text(
+                                        "v${currentState.info.version.removePrefix("v")} • ${String.format(Locale.US, "%.1f", currentState.info.apkSizeBytes / 1024f / 1024f)} MB",
+                                        fontWeight = FontWeight.Bold,
+                                        color = NeoTextSecondary
+                                    )
                                 }
                             }
-                            
+
                             Spacer(modifier = Modifier.height(24.dp))
-                            
+
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -148,9 +161,9 @@ fun UpdateSheet(
                             ) {
                                 NeoMarkdown(content = currentState.info.changelog, modifier = Modifier.fillMaxWidth())
                             }
-                            
+
                             Spacer(modifier = Modifier.height(24.dp))
-                            
+
                             NeoButton(
                                 text = "DOWNLOAD & INSTALL",
                                 onClick = { viewModel.startDownload(currentState.info) },
@@ -168,32 +181,34 @@ fun UpdateSheet(
                             }
                         }
                     }
-                    
+
                     is UpdateState.Downloading -> {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("DOWNLOADING UPDATE", fontWeight = FontWeight.Black, fontSize = 20.sp, color = NeoBorder)
+                            Text("DOWNLOADING UPDATE", fontWeight = FontWeight.Black, fontSize = 20.sp, color = NeoText)
                             Text("v${currentState.info.version.removePrefix("v")}", fontWeight = FontWeight.Bold, color = NeoTextSecondary)
-                            
+
                             Spacer(modifier = Modifier.height(32.dp))
-                            
+
                             val percent = (currentState.progress * 100).toInt()
-                            Text("$percent%", fontWeight = FontWeight.Black, fontSize = 48.sp, color = NeoBorder)
-                            
+                            Text("$percent%", fontWeight = FontWeight.Black, fontSize = 48.sp, color = NeoText)
+
                             Spacer(modifier = Modifier.height(16.dp))
-                            
+
                             AnimatedStripedProgressBar(progress = currentState.progress)
-                            
+
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                "${String.format("%.1f", currentState.read / 1024f / 1024f)} / ${String.format("%.1f", currentState.total / 1024f / 1024f)} MB",
-                                fontWeight = FontWeight.Bold, color = NeoTextSecondary, fontSize = 12.sp
+                                "${String.format(Locale.US, "%.1f", currentState.read / 1024f / 1024f)} / ${String.format(Locale.US, "%.1f", currentState.total / 1024f / 1024f)} MB",
+                                fontWeight = FontWeight.Bold,
+                                color = NeoTextSecondary,
+                                fontSize = 12.sp
                             )
-                            
+
                             Spacer(modifier = Modifier.height(32.dp))
-                            
+
                             NeoButton(
                                 text = "CANCEL",
                                 onClick = { viewModel.cancelDownload() },
@@ -202,7 +217,7 @@ fun UpdateSheet(
                             )
                         }
                     }
-                    
+
                     is UpdateState.ReadyToInstall -> {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -210,7 +225,7 @@ fun UpdateSheet(
                         ) {
                             var showStamp by remember { mutableStateOf(false) }
                             LaunchedEffect(Unit) { showStamp = true }
-                            
+
                             val scale by animateFloatAsState(
                                 targetValue = if (showStamp) 1f else 3f,
                                 animationSpec = spring(dampingRatio = 0.4f, stiffness = Spring.StiffnessLow),
@@ -221,7 +236,7 @@ fun UpdateSheet(
                                 animationSpec = tween(300),
                                 label = "StampAlpha"
                             )
-                            
+
                             Box(
                                 modifier = Modifier
                                     .size(80.dp)
@@ -230,17 +245,17 @@ fun UpdateSheet(
                                         scaleY = scale
                                         this.alpha = alpha
                                     }
-                                    .background(NeoGreen, shape = androidx.compose.foundation.shape.CircleShape)
-                                    .border(4.dp, NeoBorder, shape = androidx.compose.foundation.shape.CircleShape),
+                                    .background(NeoGreen, shape = CircleShape)
+                                    .border(4.dp, NeoBorder, shape = CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = NeoBorder, modifier = Modifier.size(48.dp))
+                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = NeoOnAccent, modifier = Modifier.size(48.dp))
                             }
-                            
+
                             Spacer(modifier = Modifier.height(24.dp))
-                            Text("READY TO INSTALL", fontWeight = FontWeight.Black, fontSize = 24.sp, color = NeoBorder)
+                            Text("READY TO INSTALL", fontWeight = FontWeight.Black, fontSize = 24.sp, color = NeoText)
                             Spacer(modifier = Modifier.height(8.dp))
-                            
+
                             NeoButton(
                                 text = "OPEN INSTALLER",
                                 onClick = { tryInstall(currentState.apk) },
@@ -249,7 +264,7 @@ fun UpdateSheet(
                             )
                         }
                     }
-                    
+
                     is UpdateState.Error -> {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -257,17 +272,22 @@ fun UpdateSheet(
                         ) {
                             Icon(Icons.Default.Error, contentDescription = null, tint = NeoPink, modifier = Modifier.size(64.dp))
                             Spacer(modifier = Modifier.height(16.dp))
-                            Text("ERROR", fontWeight = FontWeight.Black, fontSize = 24.sp, color = NeoBorder)
+                            Text("ERROR", fontWeight = FontWeight.Black, fontSize = 24.sp, color = NeoText)
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(currentState.message, textAlign = TextAlign.Center, color = NeoTextSecondary, fontWeight = FontWeight.Bold)
-                            
+
                             Spacer(modifier = Modifier.height(32.dp))
-                            
-                            if (currentState.info != null && currentState.info.htmlUrl.isNotEmpty()) {
+
+                            val htmlUrl = currentState.info?.htmlUrl.orEmpty()
+                            if (OriginAndUrlValidator.isValidHttpOrHttpsUrl(htmlUrl)) {
                                 NeoButton(
                                     text = "OPEN RELEASE PAGE",
                                     onClick = {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentState.info.htmlUrl)))
+                                        try {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(htmlUrl)))
+                                        } catch (_: Exception) {
+                                            Toast.makeText(context, "Unable to open release page", Toast.LENGTH_SHORT).show()
+                                        }
                                     },
                                     color = NeoYellow,
                                     modifier = Modifier.fillMaxWidth()
@@ -295,25 +315,25 @@ fun AnimatedStripedProgressBar(progress: Float) {
         animationSpec = tween(300, easing = LinearOutSlowInEasing),
         label = "ProgressBarFill"
     )
-    
+
     val infiniteTransition = rememberInfiniteTransition(label = "Stripes")
     val stripeOffset by infiniteTransition.animateFloat(
         initialValue = 0f,
-        targetValue = 40f, // Width of one stripe pair (yellow + transparent)
+        targetValue = 40f,
         animationSpec = infiniteRepeatable(
             animation = tween(1000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "StripeOffset"
     )
-    
+    val stripePath = remember { Path() }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(32.dp)
             .neoBrutalist(backgroundColor = NeoTheme.colors.surface, shadowOffset = 4.dp)
     ) {
-        // Fill area
         Box(
             modifier = Modifier
                 .fillMaxHeight()
@@ -322,26 +342,23 @@ fun AnimatedStripedProgressBar(progress: Float) {
                 .background(NeoYellow)
                 .drawWithContent {
                     drawContent()
-                    // Draw diagonal stripes
                     clipRect {
                         val stripeWidth = 20f
                         val spacing = 20f
                         val totalWidth = stripeWidth + spacing
-                        
-                        // Start drawing from way off-screen to the left to cover the whole width even when offset
                         var x = -size.height - totalWidth + stripeOffset
-                        
-                        val path = Path()
+
+                        stripePath.rewind()
                         while (x < size.width + size.height) {
-                            path.moveTo(x, size.height)
-                            path.lineTo(x + stripeWidth, size.height)
-                            path.lineTo(x + stripeWidth + size.height, 0f)
-                            path.lineTo(x + size.height, 0f)
-                            path.close()
+                            stripePath.moveTo(x, size.height)
+                            stripePath.lineTo(x + stripeWidth, size.height)
+                            stripePath.lineTo(x + stripeWidth + size.height, 0f)
+                            stripePath.lineTo(x + size.height, 0f)
+                            stripePath.close()
                             x += totalWidth
                         }
-                        
-                        drawPath(path, color = Color(0x33000000))
+
+                        drawPath(stripePath, color = Color(0x33000000))
                     }
                 }
                 .border(2.dp, NeoBorder)

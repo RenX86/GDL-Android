@@ -1,47 +1,52 @@
 package com.renx86.gdlapp.ui
 
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material3.*
 import androidx.compose.material.icons.filled.Update
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.renx86.gdlapp.ui.theme.NeoBackground
-import com.renx86.gdlapp.ui.theme.NeoBorder
-import com.renx86.gdlapp.ui.theme.NeoButton
-import com.renx86.gdlapp.ui.theme.NeoPink
-import com.renx86.gdlapp.ui.theme.NeoTextSecondary
-import com.renx86.gdlapp.ui.theme.NeoTextField
-import com.renx86.gdlapp.ui.theme.NeoTheme
-import com.renx86.gdlapp.ui.theme.NeoYellow
-import com.renx86.gdlapp.ui.theme.neoBrutalist
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.foundation.border
-import android.os.Environment
-import java.io.File
-import android.net.Uri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.renx86.gdlapp.data.DownloadPreferences
-
 import com.renx86.gdlapp.data.db.DownloadHistoryEntity
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import com.renx86.gdlapp.ui.theme.*
+import com.renx86.gdlapp.viewmodel.UpdateState
+import com.renx86.gdlapp.viewmodel.UpdateViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
-fun HomeScreen(updateViewModel: com.renx86.gdlapp.viewmodel.UpdateViewModel,
+fun HomeScreen(
+    updateViewModel: UpdateViewModel,
+    downloadPrefs: DownloadPreferences,
     initialUrl: String = "",
+    onSharedUrlConsumed: () -> Unit = {},
     activeDownloads: List<DownloadHistoryEntity> = emptyList(),
     isDownloading: Boolean = false,
     onDownload: (String) -> Unit,
@@ -50,193 +55,210 @@ fun HomeScreen(updateViewModel: com.renx86.gdlapp.viewmodel.UpdateViewModel,
     onCancel: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var url by remember { mutableStateOf(initialUrl) }
+    var url by remember { mutableStateOf("") }
     LaunchedEffect(initialUrl) {
         if (initialUrl.isNotEmpty()) {
             url = initialUrl
+            onSharedUrlConsumed()
         }
     }
-    val clipboardManager = LocalClipboardManager.current
+
     val context = LocalContext.current
-    val prefs = remember { DownloadPreferences(context) }
-    var needsSetup by remember { mutableStateOf(!prefs.getDownloadPath().startsWith("content://")) }
+    val scope = rememberCoroutineScope()
+    val downloadPath by downloadPrefs.downloadPathFlow.collectAsStateWithLifecycle()
+    var safGrantRevision by remember { mutableIntStateOf(0) }
+    val needsSetup = remember(downloadPath, safGrantRevision) {
+        !downloadPrefs.hasValidSafPermission(downloadPath)
+    }
 
     val directoryPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
         onResult = { uri ->
             if (uri != null) {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-                prefs.setDownloadPath(uri.toString())
-                needsSetup = false
+                val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                try {
+                    context.contentResolver.takePersistableUriPermission(uri, rw)
+                } catch (_: Exception) {
+                }
+                downloadPrefs.setDownloadPath(uri.toString())
+                // Bump revision so re-granting the same restored URI immediately exits setup screen
+                safGrantRevision++
             }
         }
     )
 
     Crossfade(targetState = needsSetup, animationSpec = tween(200), label = "HomeSetupCrossfade") { setupRequired ->
         if (setupRequired) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(NeoBackground)
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(NeoTheme.colors.surface)
-                    .border(4.dp, NeoBorder)
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    "WELCOME TO GDL",
-                    fontWeight = FontWeight.Black,
-                    fontSize = 24.sp,
-                    color = NeoBorder
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    "To start downloading, you need to select a folder where downloaded media will be saved.",
-                    color = NeoTextSecondary
-                )
-                Spacer(modifier = Modifier.height(24.dp))
-                Button(
-                    onClick = {
-                        try {
-                            // Pre-create the directory in the public Downloads folder
-                            val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                            val gdlFolder = File(publicDownloads, "GDL")
-                            gdlFolder.mkdirs() // Allowed on Android 11+ without permission for public folders
-                            
-                            // Construct the document URI for this specific folder so the picker opens it automatically
-                            val initialUri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2FGDL")
-                            directoryPickerLauncher.launch(initialUri)
-                        } catch (e: Exception) {
-                            // Fallback if anything fails
-                            directoryPickerLauncher.launch(null)
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = NeoYellow),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(0.dp),
-                    modifier = Modifier.border(3.dp, NeoBorder)
-                ) {
-                    Text("SELECT FOLDER", color = NeoBorder, fontWeight = FontWeight.Black)
-                }
-            }
-        }
-            return@Crossfade // Block the home screen until folder is picked
-        }
-
-        Column(modifier = modifier.fillMaxSize().background(NeoBackground)) {
-            val updateState by updateViewModel.state.collectAsState()
-            if (updateState is com.renx86.gdlapp.viewmodel.UpdateState.Available) {
-                val info = (updateState as com.renx86.gdlapp.viewmodel.UpdateState.Available).info
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp)
-                        .neoBrutalist(backgroundColor = NeoYellow, shadowOffset = 4.dp)
-                        .clickable { updateViewModel.openSheet() }
-                        .padding(16.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Update, contentDescription = null, tint = NeoBorder, modifier = Modifier.size(32.dp))
-                        Spacer(modifier = Modifier.width(16.dp))
-                        Column {
-                            Text("UPDATE AVAILABLE", fontWeight = FontWeight.Black, color = NeoBorder)
-                            Text("${info.version}", fontWeight = FontWeight.Bold, color = NeoTextSecondary, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-            
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxSize()
+                    .background(NeoBackground)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .offset(x = 0.dp, y = if (updateState is com.renx86.gdlapp.viewmodel.UpdateState.Available) 20.dp else 100.dp)
-                        .padding(horizontal = 24.dp), // Keeps it from touching the left/right screen edges
-                    horizontalAlignment = Alignment.Start
+                        .neoBrutalist(backgroundColor = NeoTheme.colors.surface, borderWidth = 4.dp, shadowOffset = 8.dp)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
+                        "WELCOME TO GDL",
+                        fontWeight = FontWeight.Black,
+                        fontSize = 24.sp,
+                        color = NeoText
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        "To start downloading, select a folder where downloaded media will be saved.",
+                        color = NeoTextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(24.dp))
+                    NeoButton(
+                        text = "SELECT FOLDER",
+                        onClick = {
+                            scope.launch {
+                                val initialUri = withContext(Dispatchers.IO) {
+                                    try {
+                                        val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                                        File(publicDownloads, "GDL").mkdirs()
+                                        Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2FGDL")
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                }
+                                directoryPickerLauncher.launch(initialUri)
+                            }
+                        },
+                        color = NeoYellow,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            return@Crossfade
+        }
+
+        val updateState by updateViewModel.state.collectAsStateWithLifecycle()
+
+        fun submitDownload() {
+            val trimmed = url.trim()
+            if (trimmed.isNotEmpty()) {
+                onDownload(trimmed)
+                url = ""
+            }
+        }
+
+        // Keep pulse State<Float> un-dereferenced in composable scope so only graphicsLayer redraws
+        val shouldPulse = url.isNotBlank() && !isDownloading
+        val pulseState: State<Float>? = if (shouldPulse) {
+            val infiniteTransition = rememberInfiniteTransition(label = "DownloadPulse")
+            infiniteTransition.animateFloat(
+                initialValue = 1.0f,
+                targetValue = 1.02f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(800),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "PulseScale"
+            )
+        } else null
+
+        LazyColumn(
+            modifier = modifier
+                .fillMaxSize()
+                .background(NeoBackground)
+                .padding(horizontal = 24.dp),
+            contentPadding = PaddingValues(top = 16.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            if (updateState is UpdateState.Available) {
+                val info = (updateState as UpdateState.Available).info
+                item(key = "update_banner") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .neoBrutalist(backgroundColor = NeoYellow, shadowOffset = 4.dp)
+                            .clickable(role = Role.Button) { updateViewModel.openSheet() }
+                            .padding(16.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Update, contentDescription = null, tint = NeoOnAccent, modifier = Modifier.size(32.dp))
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Column {
+                                Text("UPDATE AVAILABLE", fontWeight = FontWeight.Black, color = NeoOnAccent)
+                                Text(info.version, fontWeight = FontWeight.Bold, color = NeoOnAccent.copy(alpha = 0.8f), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "hero_header") {
+                Spacer(modifier = Modifier.height(if (updateState is UpdateState.Available) 8.dp else 48.dp))
+                Column(horizontalAlignment = Alignment.Start) {
+                    Text(
                         "GDL",
-                    style = MaterialTheme.typography.displayMedium.copy(
-                        fontWeight = FontWeight.Black,
-                        fontSize = 48.sp,
-                        color = NeoBorder
+                        style = MaterialTheme.typography.displayMedium.copy(
+                            fontWeight = FontWeight.Black,
+                            fontSize = 48.sp,
+                            color = NeoText
+                        )
                     )
-                )
-                Text(
-                    "ANDROID",
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontWeight = FontWeight.Black,
-                        color = NeoPink
+                    Text(
+                        "ANDROID",
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontWeight = FontWeight.Black,
+                            color = if (NeoTheme.colors.isMonochrome) NeoTextSecondary else NeoPink
+                        )
                     )
-                )
+                }
+                Spacer(modifier = Modifier.height(24.dp))
+            }
 
-                Spacer(modifier = Modifier.height(48.dp))
-
+            item(key = "url_input") {
                 NeoTextField(
                     value = url,
                     onValueChange = { url = it },
                     placeholder = "Paste Gallery-DL URL...",
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { submitDownload() }),
                     modifier = Modifier.fillMaxWidth(),
                     trailingIcon = {
                         IconButton(onClick = {
-                            clipboardManager.getText()?.let { url = it.text }
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            val clipData = cm?.primaryClip
+                            if (clipData != null && clipData.itemCount > 0) {
+                                val clip = clipData.getItemAt(0)?.coerceToText(context)?.toString()
+                                if (!clip.isNullOrBlank()) url = clip.trim()
+                            }
                         }) {
-                            Icon(Icons.Default.ContentPaste, contentDescription = "Paste", tint = NeoBorder)
+                            Icon(Icons.Default.ContentPaste, contentDescription = "Paste URL")
                         }
                     }
                 )
+            }
 
-                Spacer(modifier = Modifier.height(32.dp))
-
-                val isUrlValid = url.isNotBlank()
-                val shouldPulse = isUrlValid && !isDownloading
-                val pulse = if (shouldPulse) {
-                    val infiniteTransition = rememberInfiniteTransition(label = "DownloadPulse")
-                    val animatedPulse by infiniteTransition.animateFloat(
-                        initialValue = 1.0f,
-                        targetValue = 1.02f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(800),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "PulseScale"
-                    )
-                    animatedPulse
-                } else {
-                    1.0f
-                }
-
+            item(key = "download_button") {
+                Spacer(modifier = Modifier.height(8.dp))
                 NeoButton(
                     text = "Download",
-                    onClick = {
-                        if (url.isNotBlank()) {
-                            onDownload(url.trim())
-                            url = ""
-                        }
-                    },
+                    onClick = ::submitDownload,
                     enabled = url.isNotBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .graphicsLayer {
-                            scaleX = pulse
-                            scaleY = pulse
+                            val s = pulseState?.value ?: 1f
+                            scaleX = s
+                            scaleY = s
                         }
                 )
+            }
 
-                if (activeDownloads.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(32.dp))
+            if (activeDownloads.isNotEmpty()) {
+                item(key = "active_header") {
+                    Spacer(modifier = Modifier.height(16.dp))
                     Text(
                         "ACTIVE DOWNLOADS",
                         style = MaterialTheme.typography.titleMedium.copy(
@@ -244,19 +266,17 @@ fun HomeScreen(updateViewModel: com.renx86.gdlapp.viewmodel.UpdateViewModel,
                             color = NeoTextSecondary
                         )
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(bottom = 80.dp)
-                    ) {
-                        items(activeDownloads, key = { it.id }) { item ->
-                            Box(modifier = Modifier.animateItem()) {
-                                NeoHistoryCard(item = item, onRetry = onRetry, onRemove = onRemove, onCancel = onCancel)
-                            }
-                        }
-                    }
                 }
+
+                items(activeDownloads, key = { it.id }) { item ->
+                    Box(modifier = Modifier.animateItem()) {
+                        NeoHistoryCard(
+                            item = item,
+                            onRetry = onRetry,
+                            onRemove = onRemove,
+                            onCancel = onCancel
+                        )
+                    }
                 }
             }
         }

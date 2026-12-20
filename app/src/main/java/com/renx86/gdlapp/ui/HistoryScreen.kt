@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -27,25 +28,34 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
-import coil3.compose.SubcomposeAsyncImage
-import androidx.compose.ui.semantics.Role
 import com.renx86.gdlapp.data.db.DownloadHistoryEntity
 import com.renx86.gdlapp.data.db.DownloadStatus
 import com.renx86.gdlapp.ui.theme.*
-import java.text.SimpleDateFormat
-import java.util.*
+import com.renx86.gdlapp.util.OriginAndUrlValidator
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
-enum class HistoryFilter { ALL, ACTIVE, COMPLETED, FAILED }
+enum class HistoryFilter { ALL, ACTIVE, COMPLETED, FAILED, CANCELLED }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private const val HISTORY_DATE_PATTERN = "MMM dd, h:mm a"
+
+private data class HistoryCounts(
+    val total: Int,
+    val active: Int,
+    val completed: Int,
+    val failed: Int,
+    val cancelled: Int
+)
+
 @Composable
 fun HistoryScreen(
     downloads: List<DownloadHistoryEntity>,
@@ -56,14 +66,59 @@ fun HistoryScreen(
     modifier: Modifier = Modifier
 ) {
     var selectedFilter by remember { mutableStateOf(HistoryFilter.ALL) }
-    
+    var showClearConfirm by remember { mutableStateOf(false) }
+
+    val counts = remember(downloads) {
+        var active = 0
+        var completed = 0
+        var failed = 0
+        var cancelled = 0
+        for (item in downloads) {
+            when (item.status) {
+                DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> active++
+                DownloadStatus.COMPLETED -> completed++
+                DownloadStatus.CANCELLED -> cancelled++
+                else -> failed++
+            }
+        }
+        HistoryCounts(downloads.size, active, completed, failed, cancelled)
+    }
+
     val filteredDownloads = remember(downloads, selectedFilter) {
         when (selectedFilter) {
             HistoryFilter.ALL -> downloads
-            HistoryFilter.ACTIVE -> downloads.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
+            HistoryFilter.ACTIVE -> downloads.filter { DownloadStatus.isActiveOrQueued(it.status) }
             HistoryFilter.COMPLETED -> downloads.filter { it.status == DownloadStatus.COMPLETED }
             HistoryFilter.FAILED -> downloads.filter { it.status == DownloadStatus.FAILED }
+            HistoryFilter.CANCELLED -> downloads.filter { it.status == DownloadStatus.CANCELLED }
         }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            containerColor = NeoTheme.colors.surface,
+            title = { Text("CLEAR HISTORY?", fontWeight = FontWeight.Black, color = NeoText) },
+            text = {
+                Text(
+                    "Remove all completed, failed, and cancelled download records? Downloaded files on disk will not be deleted.",
+                    color = NeoTextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    onClearAll()
+                }) {
+                    Text("CLEAR", fontWeight = FontWeight.Black, color = NeoText)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("CANCEL", fontWeight = FontWeight.Bold, color = NeoTextSecondary)
+                }
+            }
+        )
     }
 
     Column(
@@ -86,62 +141,70 @@ fun HistoryScreen(
                     "HISTORY",
                     style = MaterialTheme.typography.displayMedium.copy(
                         fontWeight = FontWeight.Black,
-                        color = NeoBorder
+                        color = NeoText
                     )
                 )
 
                 if (downloads.isNotEmpty()) {
-                    IconButton(onClick = onClearAll) {
-                        Icon(Icons.Default.Delete, contentDescription = "Clear History", tint = NeoBorder)
+                    IconButton(onClick = { showClearConfirm = true }) {
+                        Icon(Icons.Default.Delete, contentDescription = "Clear History", tint = NeoText)
                     }
                 }
             }
-            
-            val activeCount = downloads.count { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
-            val completedCount = downloads.count { it.status == DownloadStatus.COMPLETED }
-            val failedCount = downloads.count { it.status == DownloadStatus.FAILED }
-            
+
             Text(
-                "${downloads.size} total • $activeCount active • $completedCount done • $failedCount failed",
+                "${counts.total} total • ${counts.active} active • ${counts.completed} done • ${counts.failed} failed • ${counts.cancelled} cancelled",
                 style = MaterialTheme.typography.labelMedium,
                 color = NeoTextSecondary,
                 fontWeight = FontWeight.Bold
             )
         }
-        
+
         // Filter Chips
+        val filterEntries = remember { HistoryFilter.entries }
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(HistoryFilter.entries.toTypedArray()) { filter ->
+            items(filterEntries, key = { it.name }) { filter ->
                 val count = when (filter) {
-                    HistoryFilter.ALL -> downloads.size
-                    HistoryFilter.ACTIVE -> downloads.count { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
-                    HistoryFilter.COMPLETED -> downloads.count { it.status == DownloadStatus.COMPLETED }
-                    HistoryFilter.FAILED -> downloads.count { it.status == DownloadStatus.FAILED }
+                    HistoryFilter.ALL -> counts.total
+                    HistoryFilter.ACTIVE -> counts.active
+                    HistoryFilter.COMPLETED -> counts.completed
+                    HistoryFilter.FAILED -> counts.failed
+                    HistoryFilter.CANCELLED -> counts.cancelled
                 }
-                
+
                 val isSelected = selectedFilter == filter
                 val bgColor = if (isSelected) NeoYellow else NeoTheme.colors.surface
-                
+
                 Box(
                     modifier = Modifier
-                        .clickable(role = Role.Button) { selectedFilter = filter }
-                        .neoBrutalist(backgroundColor = bgColor, borderWidth = 2.dp, shadowOffset = if(isSelected) 0.dp else 4.dp)
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .heightIn(min = 48.dp)
+                        .neoBrutalist(
+                            backgroundColor = bgColor,
+                            borderWidth = 2.dp,
+                            shadowOffset = if (isSelected) 0.dp else 4.dp
+                        )
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.RadioButton,
+                            onClick = { selectedFilter = filter }
+                        )
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         "${filter.name} • $count",
-                        fontWeight = if(isSelected) FontWeight.Black else FontWeight.Bold,
+                        fontWeight = if (isSelected) FontWeight.Black else FontWeight.Bold,
                         fontSize = 12.sp,
-                        color = NeoBorder
+                        color = if (isSelected) NeoOnAccent else NeoText
                     )
                 }
             }
         }
-        
+
         Spacer(modifier = Modifier.height(16.dp))
 
         Crossfade(targetState = filteredDownloads.isEmpty(), animationSpec = tween(200), label = "HistoryEmptyState") { isEmpty ->
@@ -171,38 +234,19 @@ fun HistoryScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = 16.dp),
-                    contentPadding = PaddingValues(bottom = 80.dp)
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     items(filteredDownloads, key = { it.id }) { item ->
-                        val dismissState = rememberSwipeToDismissBoxState(
-                            confirmValueChange = { value ->
-                                if (value == SwipeToDismissBoxValue.EndToStart) {
-                                    onRemove(item.id)
-                                    true
-                                } else false
-                            }
-                        )
-
-                        SwipeToDismissBox(
-                            state = dismissState,
-                            modifier = Modifier.animateItem(),
-                            backgroundContent = {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(bottom = 16.dp)
-                                        .neoBrutalist(backgroundColor = NeoPink)
-                                        .padding(horizontal = 24.dp),
-                                    contentAlignment = Alignment.CenterEnd
-                                ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = NeoBorder, modifier = Modifier.size(32.dp))
-                                }
-                            },
-                            enableDismissFromStartToEnd = false
-                        ) {
-                            NeoHistoryCard(item, onRetry, onRemove, onCancel)
+                        Box(modifier = Modifier.animateItem()) {
+                            NeoHistoryCard(
+                                item = item,
+                                onRetry = onRetry,
+                                onRemove = onRemove,
+                                onCancel = onCancel,
+                                showRemoveButton = true
+                            )
                         }
-                        Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
             }
@@ -215,33 +259,48 @@ fun NeoHistoryCard(
     item: DownloadHistoryEntity,
     onRetry: (String) -> Unit,
     onRemove: (String) -> Unit,
-    onCancel: (String) -> Unit = {}
+    onCancel: (String) -> Unit = {},
+    showRemoveButton: Boolean = false
 ) {
     val context = LocalContext.current
-    
+
     val (targetColor, statusText) = when (item.status) {
-        DownloadStatus.QUEUED -> NeoTheme.colors.textSecondary to "QUEUED"
+        DownloadStatus.QUEUED -> NeoBlue to "QUEUED"
         DownloadStatus.DOWNLOADING -> NeoYellow to "DOWNLOADING..."
         DownloadStatus.COMPLETED -> NeoGreen to "COMPLETED"
-        DownloadStatus.CANCELLED -> NeoPink to "CANCELLED"
+        DownloadStatus.CANCELLED -> NeoOrange to "CANCELLED"
         else -> NeoPink to "FAILED"
     }
-    
-    val statusColor by androidx.compose.animation.animateColorAsState(targetValue = targetColor, animationSpec = tween(300), label = "StatusColor")
 
-    val host = try {
-        Uri.parse(item.url).host?.replace("www.", "") ?: "URL"
-    } catch (e: Exception) {
-        "URL"
+    val statusColor by animateColorAsState(
+        targetValue = targetColor,
+        animationSpec = tween(300),
+        label = "StatusColor"
+    )
+
+    val host = remember(item.url) {
+        try {
+            Uri.parse(item.url).host?.removePrefix("www.") ?: "URL"
+        } catch (_: Exception) {
+            "URL"
+        }
     }
 
-    val dateString = remember(item.timestamp) { SimpleDateFormat("MMM dd, h:mm a", Locale.getDefault()).format(Date(item.timestamp)) }
-
+    val locale = Locale.getDefault()
+    val dateString = remember(item.timestamp, locale) {
+        DateTimeFormatter.ofPattern(HISTORY_DATE_PATTERN, locale).format(
+            Instant.ofEpochMilli(item.timestamp).atZone(ZoneId.systemDefault())
+        )
+    }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
+                if (!OriginAndUrlValidator.isValidHttpOrHttpsUrl(item.url)) {
+                    Toast.makeText(context, context.getString(com.renx86.gdlapp.R.string.error_cannot_open_url), Toast.LENGTH_SHORT).show()
+                    return@clickable
+                }
                 try {
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(item.url))
                     context.startActivity(intent)
@@ -261,20 +320,17 @@ fun NeoHistoryCard(
                     .background(statusColor)
                     .border(1.dp, NeoBorder)
             )
-            
+
             Row(
                 modifier = Modifier.padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-
-
-                // Text content
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = host,
                         fontWeight = FontWeight.Black,
                         fontSize = 16.sp,
-                        color = NeoBorder
+                        color = NeoText
                     )
                     Text(
                         text = item.url,
@@ -291,7 +347,7 @@ fun NeoHistoryCard(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Progress bar / Status
+                    // Progress bar / high-contrast status badge pill
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (item.status == DownloadStatus.DOWNLOADING) {
                             AnimatedProgressIndicator(
@@ -302,19 +358,26 @@ fun NeoHistoryCard(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                         }
-                        Text(
-                            text = statusText,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 14.sp,
-                            color = statusColor
-                        )
+                        Box(
+                            modifier = Modifier
+                                .background(statusColor)
+                                .border(1.5.dp, NeoBorder)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = statusText,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 11.sp,
+                                color = NeoOnAccent
+                            )
+                        }
                     }
 
                     if (!item.errorMessage.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = item.errorMessage,
-                            color = NeoPink,
+                            color = NeoText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 2,
@@ -323,42 +386,57 @@ fun NeoHistoryCard(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(16.dp))
+                Spacer(modifier = Modifier.width(12.dp))
 
-                // Action Buttons
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // Retry Button
-                    if (item.status == DownloadStatus.DOWNLOADING || item.status == DownloadStatus.QUEUED) {
+                // Action Buttons (48dp accessible touch targets)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (DownloadStatus.isActiveOrQueued(item.status)) {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
-                                .clickable(role = Role.Button) { onCancel(item.id) }
-                                .neoBrutalist(backgroundColor = NeoPink, borderWidth = 2.dp, shadowOffset = 2.dp),
+                                .size(48.dp)
+                                .neoBrutalist(backgroundColor = NeoPink, borderWidth = 2.dp, shadowOffset = 2.dp)
+                                .clickable(role = Role.Button) { onCancel(item.id) },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Cancel Download",
-                                tint = NeoBorder
+                                tint = NeoOnAccent
                             )
                         }
-                    } else if (item.status == DownloadStatus.FAILED || item.status == DownloadStatus.COMPLETED || item.status == DownloadStatus.CANCELLED) {
+                    } else if (DownloadStatus.isTerminal(item.status)) {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
-                                .clickable(role = Role.Button) { onRetry(item.id) }
-                                .neoBrutalist(backgroundColor = NeoYellow, borderWidth = 2.dp, shadowOffset = 2.dp),
+                                .size(48.dp)
+                                .neoBrutalist(backgroundColor = NeoYellow, borderWidth = 2.dp, shadowOffset = 2.dp)
+                                .clickable(role = Role.Button) { onRetry(item.id) },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
                                 contentDescription = "Download Again",
-                                tint = NeoBorder
+                                tint = NeoOnAccent
                             )
                         }
-                    } else {
-                        // Keep spacing stable when no retry button
-                        Spacer(modifier = Modifier.size(36.dp))
+                    }
+
+                    if (showRemoveButton) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .neoBrutalist(backgroundColor = NeoTheme.colors.surface, borderWidth = 2.dp, shadowOffset = 2.dp)
+                                .clickable(role = Role.Button) { onRemove(item.id) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Remove Record",
+                                tint = NeoText
+                            )
+                        }
                     }
                 }
             }
@@ -369,14 +447,15 @@ fun NeoHistoryCard(
 @Composable
 fun AnimatedProgressIndicator(modifier: Modifier = Modifier) {
     val infiniteTransition = rememberInfiniteTransition(label = "infinite")
-    val animatedAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.6f, targetValue = 1f,
+    val alphaState = infiniteTransition.animateFloat(
+        initialValue = 0.6f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
         label = "alpha"
     )
     LinearProgressIndicator(
-        modifier = modifier,
-        color = NeoYellow.copy(alpha = animatedAlpha),
+        modifier = modifier.graphicsLayer { alpha = alphaState.value },
+        color = NeoYellow,
         trackColor = NeoTheme.colors.surface
     )
 }
