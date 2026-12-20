@@ -10,6 +10,8 @@ import com.renx86.gdlapp.data.DownloadPreferences
 import com.renx86.gdlapp.data.ThemeMode
 import com.renx86.gdlapp.data.ThemePreferences
 import com.renx86.gdlapp.data.ThemeStyle
+import com.renx86.gdlapp.data.db.TrackedCreatorDao
+import com.renx86.gdlapp.data.db.TrackedCreatorEntity
 import com.renx86.gdlapp.python.GalleryDlBridge
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -40,7 +42,8 @@ class BackupManager @Inject constructor(
     private val cookiePrefs: CookiePreferences,
     private val downloadPrefs: DownloadPreferences,
     private val compPrefs: CompressionPreferences,
-    private val bridge: GalleryDlBridge
+    private val bridge: GalleryDlBridge,
+    private val trackedCreatorDao: TrackedCreatorDao
 ) {
 
     companion object {
@@ -63,7 +66,7 @@ class BackupManager @Inject constructor(
                 bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()
     }
 
-    private fun buildSettingsJson(): JSONObject {
+    private suspend fun buildSettingsJson(): JSONObject {
         val root = JSONObject()
         root.put("version", CURRENT_BACKUP_VERSION)
 
@@ -89,6 +92,18 @@ class BackupManager @Inject constructor(
             put("webp_quality", compPrefs.getWebpQuality())
             put("keep_original_files", compPrefs.isKeepOriginalEnabled())
         })
+        val creatorsArray = JSONArray()
+        trackedCreatorDao.getTrackedCreatorsList().forEach { c ->
+            creatorsArray.put(JSONObject().apply {
+                put("platform", c.platform)
+                put("username", c.username)
+                put("profile_url", c.profileUrl)
+                c.lastSeenPostId?.let { put("last_seen_post_id", it) }
+                c.lastSeenPostDate?.let { put("last_seen_post_date", it) }
+                put("added_at", c.addedAt)
+            })
+        }
+        root.put("tracked_creators", creatorsArray)
         return root
     }
 
@@ -276,6 +291,48 @@ class BackupManager @Inject constructor(
             compPrefs.setAutoConvertEnabled(c.optBoolean("auto_convert_webp", compPrefs.isAutoConvertEnabled()))
             compPrefs.setWebpQuality(c.optInt("webp_quality", compPrefs.getWebpQuality()))
             compPrefs.setKeepOriginalEnabled(c.optBoolean("keep_original_files", compPrefs.isKeepOriginalEnabled()))
+        }
+
+        root.optJSONArray("tracked_creators")?.let { creators ->
+            for (i in 0 until creators.length()) {
+                val obj = creators.optJSONObject(i) ?: continue
+                val platform = obj.optString("platform", "").trim().lowercase()
+                val username = obj.optString("username", "").trim()
+                val profileUrl = obj.optString("profile_url", "").trim()
+                if (platform.isEmpty() || username.isEmpty() || !OriginAndUrlValidator.isValidHttpOrHttpsUrl(profileUrl)) {
+                    continue
+                }
+                val lastSeenId = obj.takeIf { !it.isNull("last_seen_post_id") }
+                    ?.optString("last_seen_post_id", "")?.ifBlank { null }
+                val lastSeenDate = obj.optLong("last_seen_post_date", 0L).takeIf { it > 0L }
+                val addedAt = obj.optLong("added_at", System.currentTimeMillis()).takeIf { it > 0L }
+                    ?: System.currentTimeMillis()
+                val existing = trackedCreatorDao.findByPlatformAndUsername(platform, username)
+                if (existing == null) {
+                    trackedCreatorDao.insertCreator(
+                        TrackedCreatorEntity(
+                            platform = platform,
+                            username = username,
+                            profileUrl = profileUrl,
+                            isTracked = true,
+                            isDismissedSuggestion = false,
+                            lastSeenPostId = lastSeenId,
+                            lastSeenPostDate = lastSeenDate,
+                            addedAt = addedAt
+                        )
+                    )
+                } else {
+                    trackedCreatorDao.updateCreator(
+                        existing.copy(
+                            profileUrl = profileUrl,
+                            isTracked = true,
+                            isDismissedSuggestion = false,
+                            lastSeenPostId = existing.lastSeenPostId ?: lastSeenId,
+                            lastSeenPostDate = existing.lastSeenPostDate ?: lastSeenDate
+                        )
+                    )
+                }
+            }
         }
 
         themePrefs.refresh()

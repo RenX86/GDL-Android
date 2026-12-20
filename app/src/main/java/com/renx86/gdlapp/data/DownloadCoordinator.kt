@@ -11,9 +11,12 @@ import androidx.core.content.ContextCompat
 import com.renx86.gdlapp.data.db.DownloadHistoryDao
 import com.renx86.gdlapp.data.db.DownloadHistoryEntity
 import com.renx86.gdlapp.data.db.DownloadStatus
+import com.renx86.gdlapp.data.db.TrackedCreatorDao
+import com.renx86.gdlapp.data.db.TrackedCreatorEntity
 import com.renx86.gdlapp.python.GalleryDlBridge
 import com.renx86.gdlapp.service.DownloadService
 import com.renx86.gdlapp.util.OriginAndUrlValidator
+import org.json.JSONArray
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -43,7 +46,8 @@ import javax.inject.Singleton
 class DownloadCoordinator @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val bridge: GalleryDlBridge,
-    private val dao: DownloadHistoryDao
+    private val dao: DownloadHistoryDao,
+    private val trackedCreatorDao: TrackedCreatorDao
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val executionMutex = Mutex()
@@ -54,8 +58,6 @@ class DownloadCoordinator @Inject constructor(
     // Single synchronized source of truth for foreground service & notification state
     private val serviceLock = Any()
     private val inFlightStates = LinkedHashMap<String, String>()
-    private var batchCompleted = 0
-    private var batchFailed = 0
 
     @Volatile
     private var runningId: String? = null
@@ -68,15 +70,6 @@ class DownloadCoordinator @Inject constructor(
             active > 0 && queued > 0 -> "Downloading $active item(s), $queued queued"
             active > 0 -> if (active == 1) "Downloading 1 item..." else "Downloading $active items..."
             queued > 0 -> if (queued == 1) "1 item queued" else "$queued items queued"
-            else -> null
-        }
-
-        internal fun formatCompletionNotificationText(completed: Int, failed: Int): Pair<String, String>? = when {
-            completed > 0 && failed > 0 -> "Downloads finished" to "$completed completed, $failed failed"
-            completed == 1 -> "Download complete" to "1 item downloaded"
-            completed > 1 -> "Downloads complete" to "$completed items downloaded"
-            failed == 1 -> "Download failed" to "1 item failed"
-            failed > 1 -> "Downloads failed" to "$failed items failed"
             else -> null
         }
     }
@@ -214,7 +207,6 @@ class DownloadCoordinator @Inject constructor(
     private suspend fun processDownload(item: DownloadHistoryEntity) {
         executionMutex.withLock {
             runningId = item.id
-            var outcome: String? = null
             try {
                 dao.updateStatus(item.id, DownloadStatus.DOWNLOADING, null)
                 synchronized(serviceLock) {
@@ -225,32 +217,76 @@ class DownloadCoordinator @Inject constructor(
                 }
 
                 val result = bridge.download(item.url, item.id)
+                recordObservedCreators(result.optJSONArray("creators"))
                 if (result.optString("status", "error") == "ok") {
                     dao.updateStatus(item.id, DownloadStatus.COMPLETED, null)
-                    outcome = DownloadStatus.COMPLETED
                 } else {
                     val msg = result.optString("message", "Unknown error")
                     dao.updateStatus(item.id, DownloadStatus.FAILED, msg)
-                    outcome = DownloadStatus.FAILED
                 }
             } catch (e: CancellationException) {
                 // Status (CANCELLED) is written by whoever cancelled us.
                 throw e
             } catch (e: Exception) {
                 dao.updateStatus(item.id, DownloadStatus.FAILED, e.message ?: "Unknown error")
-                outcome = DownloadStatus.FAILED
             } finally {
                 runningId = null
                 synchronized(serviceLock) {
                     if (inFlightStates.remove(item.id) != null) {
-                        when (outcome) {
-                            DownloadStatus.COMPLETED -> batchCompleted++
-                            DownloadStatus.FAILED -> batchFailed++
-                        }
                         syncServiceLocked()
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun recordObservedCreators(creators: JSONArray?) {
+        if (creators == null || creators.length() == 0) return
+        try {
+            val now = System.currentTimeMillis()
+            for (i in 0 until creators.length()) {
+                val obj = creators.optJSONObject(i) ?: continue
+                val platform = obj.optString("platform", "").trim().lowercase()
+                val username = obj.optString("username", "").trim()
+                val profileUrl = obj.optString("profile_url", "").trim()
+                if (platform.isEmpty() || username.isEmpty() || !OriginAndUrlValidator.isValidHttpOrHttpsUrl(profileUrl)) {
+                    continue
+                }
+                val latestPostId = obj.optString("latest_post_id", "").ifBlank { null }
+                val latestPostDate = obj.optLong("latest_post_date", 0L).takeIf { it > 0L }
+
+                val existing = trackedCreatorDao.findByPlatformAndUsername(platform, username)
+                if (existing == null) {
+                    trackedCreatorDao.insertCreator(
+                        TrackedCreatorEntity(
+                            platform = platform,
+                            username = username,
+                            profileUrl = profileUrl,
+                            isTracked = false,
+                            isDismissedSuggestion = false,
+                            lastSeenPostId = latestPostId,
+                            lastSeenPostDate = latestPostDate,
+                            addedAt = now
+                        )
+                    )
+                } else {
+                    if (latestPostId != null) {
+                        trackedCreatorDao.markPostDownloadedByPostId(existing.id, latestPostId)
+                        val shouldAdvance = existing.lastSeenPostId == null ||
+                            (latestPostDate != null && (existing.lastSeenPostDate == null || latestPostDate >= existing.lastSeenPostDate))
+                        if (shouldAdvance) {
+                            trackedCreatorDao.updateCreator(
+                                existing.copy(
+                                    lastSeenPostId = latestPostId,
+                                    lastSeenPostDate = latestPostDate ?: existing.lastSeenPostDate
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("GDL_COORD", "Could not record observed creators", e)
         }
     }
 
@@ -274,8 +310,6 @@ class DownloadCoordinator @Inject constructor(
         activeJobs.clear()
         synchronized(serviceLock) {
             inFlightStates.clear()
-            batchCompleted = 0
-            batchFailed = 0
             syncServiceLocked()
         }
         jobs.forEach { it.cancel() }
@@ -330,14 +364,6 @@ class DownloadCoordinator @Inject constructor(
         // Note: if DownloadService.startPending is true (startForegroundService was just called and
         // onStartCommand hasn't executed yet), DownloadService.onStartCommand will call startForeground()
         // and immediately see onServiceForegroundStarted() == false -> stopForeground + stopSelf.
-
-        val completed = batchCompleted
-        val failed = batchFailed
-        batchCompleted = 0
-        batchFailed = 0
-        formatCompletionNotificationText(completed, failed)?.let { (title, body) ->
-            postCompletionNotification(title, body)
-        }
     }
 
     private fun startServiceIfNeededLocked(text: String) {
@@ -374,19 +400,6 @@ class DownloadCoordinator @Inject constructor(
             val manager = appContext.getSystemService(NotificationManager::class.java)
             manager.cancel(DownloadService.NOTIFICATION_ID)
         } catch (_: Exception) {
-        }
-    }
-
-    private fun postCompletionNotification(title: String, body: String) {
-        if (!hasNotificationPermission()) return
-        try {
-            val manager = appContext.getSystemService(NotificationManager::class.java)
-            manager.notify(
-                DownloadService.COMPLETION_NOTIFICATION_ID,
-                DownloadService.buildCompletionNotification(appContext, title, body)
-            )
-        } catch (e: Exception) {
-            Log.e("GDL_COORD", "Failed to post completion notification", e)
         }
     }
 }

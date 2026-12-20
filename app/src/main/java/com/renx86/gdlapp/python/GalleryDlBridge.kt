@@ -19,10 +19,33 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class ScannedPost(
+    val postId: String,
+    val shortId: String,
+    val postUrl: String,
+    val contentType: String,
+    val thumbnailUrl: String?,
+    val caption: String,
+    val mediaCount: Int,
+    val postDate: Long,
+    val isPinned: Boolean,
+    val alreadyDownloaded: Boolean
+)
+
+data class RecentPostsResult(
+    val status: String,
+    val message: String? = null,
+    val detectedPlatform: String = "",
+    val detectedUsername: String = "",
+    val detectedProfileUrl: String = "",
+    val posts: List<ScannedPost> = emptyList()
+)
 
 @Singleton
 class GalleryDlBridge @Inject constructor(
@@ -108,6 +131,81 @@ class GalleryDlBridge @Inject constructor(
 
             val result = module.callAttr("get_info", url).toString()
             JSONObject(result)
+        }
+    }
+
+    /**
+     * Scans a creator's feed newest-first via gallery-dl DataJob without downloading media.
+     * Serialized under [bridgeMutex] so it safely shares the Python interpreter and reads
+     * archive.sqlite3 without colliding with active downloads.
+     */
+    suspend fun fetchRecentPosts(
+        profileUrl: String,
+        stopAtId: String? = null,
+        maxPosts: Int = 15,
+        jobId: String
+    ): RecentPostsResult = withContext(Dispatchers.IO) {
+        bridgeMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            val dummyCache = File(context.cacheDir, "gdl_dummy")
+            dummyCache.mkdirs()
+            ensureInitialized(dummyCache.absolutePath, null)
+            module.callAttr("clear_cancel", jobId)
+            currentCoroutineContext().ensureActive()
+
+            val archivePath = if (archiveFile.exists()) archiveFile.absolutePath else ""
+            val raw = module.callAttr(
+                "fetch_recent_posts",
+                profileUrl,
+                stopAtId.orEmpty(),
+                maxPosts,
+                archivePath,
+                jobId
+            ).toString()
+            val json = JSONObject(raw)
+            val status = json.optString("status", "error")
+            if (status == "cancelled") {
+                throw CancellationException("Cancelled by user")
+            }
+            if (status != "ok") {
+                return@withLock RecentPostsResult(
+                    status = "error",
+                    message = json.optString("message", "Could not fetch posts")
+                )
+            }
+
+            val creatorObj = json.optJSONObject("creator")
+            val postsArr = json.optJSONArray("posts") ?: JSONArray()
+            val posts = buildList(postsArr.length()) {
+                for (i in 0 until postsArr.length()) {
+                    val p = postsArr.optJSONObject(i) ?: continue
+                    val pid = p.optString("post_id", "").trim()
+                    val purl = p.optString("post_url", "").trim()
+                    if (pid.isEmpty() || purl.isEmpty()) continue
+                    add(
+                        ScannedPost(
+                            postId = pid,
+                            shortId = p.optString("short_id", pid.take(10)),
+                            postUrl = purl,
+                            contentType = p.optString("content_type", "Post"),
+                            thumbnailUrl = p.optString("thumbnail_url", "").ifBlank { null },
+                            caption = p.optString("caption", ""),
+                            mediaCount = p.optInt("media_count", 1).coerceAtLeast(1),
+                            postDate = p.optLong("post_date", 0L),
+                            isPinned = p.optBoolean("pinned", false),
+                            alreadyDownloaded = p.optBoolean("already_downloaded", false)
+                        )
+                    )
+                }
+            }
+
+            RecentPostsResult(
+                status = "ok",
+                detectedPlatform = creatorObj?.optString("platform", "") ?: "",
+                detectedUsername = creatorObj?.optString("username", "") ?: "",
+                detectedProfileUrl = creatorObj?.optString("profile_url", profileUrl) ?: profileUrl,
+                posts = posts
+            )
         }
     }
 

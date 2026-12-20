@@ -29,7 +29,6 @@ class DownloadService : Service() {
 
     companion object {
         const val NOTIFICATION_ID = 1
-        const val COMPLETION_NOTIFICATION_ID = 3
         const val ACTION_CANCEL_ALL = "com.renx86.gdlapp.action.CANCEL_ALL"
         private const val EXTRA_STATUS = "status_text"
 
@@ -74,18 +73,6 @@ class DownloadService : Service() {
                 .setContentIntent(openAppPendingIntent(context))
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .addAction(0, "Cancel", cancelAll)
-                .build()
-        }
-
-        /** Dismissible, auto-cancelling completion notice posted after the ongoing foreground service stops. */
-        fun buildCompletionNotification(context: Context, title: String, body: String): Notification {
-            return NotificationCompat.Builder(context, GDLApplication.CHANNEL_ID)
-                .setContentTitle(title)
-                .setContentText(body)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setOngoing(false)
-                .setAutoCancel(true)
-                .setContentIntent(openAppPendingIntent(context))
                 .build()
         }
     }

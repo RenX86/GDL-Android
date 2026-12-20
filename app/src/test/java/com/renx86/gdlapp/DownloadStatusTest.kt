@@ -45,11 +45,5 @@ class DownloadStatusTest {
         assertEquals("Downloading 1 item...", DownloadCoordinator.formatActiveNotificationText(1, 0))
         assertEquals("Downloading 1 item(s), 2 queued", DownloadCoordinator.formatActiveNotificationText(1, 2))
         assertEquals("1 item queued", DownloadCoordinator.formatActiveNotificationText(0, 1))
-
-        assertNull(DownloadCoordinator.formatCompletionNotificationText(0, 0))
-        assertEquals("Download complete" to "1 item downloaded", DownloadCoordinator.formatCompletionNotificationText(1, 0))
-        assertEquals("Downloads complete" to "3 items downloaded", DownloadCoordinator.formatCompletionNotificationText(3, 0))
-        assertEquals("Downloads finished" to "2 completed, 1 failed", DownloadCoordinator.formatCompletionNotificationText(2, 1))
-        assertEquals("Download failed" to "1 item failed", DownloadCoordinator.formatCompletionNotificationText(0, 1))
     }
 }
