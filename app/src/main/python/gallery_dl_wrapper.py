@@ -253,6 +253,10 @@ def _detect_content_type(kwdict: dict, bare_ext: str) -> str:
             return "Cover"
         if subcategory == "avatar":
             return "Avatar"
+        # gallery-dl marks a single-video Reel as type="post" when clips_metadata/music_metadata
+        # adds a second (un-downloaded) audio entry to _files; detect standalone videos as Reel.
+        if not kwdict.get("sidecar_media_id") and bare_ext in _VIDEO_EXTENSIONS:
+            return "Reel"
         return "Post"
 
     if category == "pinterest":
@@ -353,7 +357,7 @@ def _extract_short_id(kwdict: dict) -> str:
 
 
 def _extract_item_index(kwdict: dict) -> str:
-    """Return ' (N)' suffix for multi-item posts/carousels to prevent collisions and group slides."""
+    """Return '_N' suffix ONLY for 2nd+ items in multi-item posts/carousels (never '(1)')."""
     category = str(kwdict.get("category") or "").lower()
     item_type = str(kwdict.get("type") or "").lower()
 
@@ -362,21 +366,15 @@ def _extract_item_index(kwdict: dict) -> str:
         return ""
 
     num = kwdict.get("num")
-    count = kwdict.get("count")
     if not isinstance(num, int):
         return ""
 
     if category == "pixiv":
-        # Pixiv num is 0-based (0, 1, 2...)
-        if (isinstance(count, int) and count > 1) or num > 0:
-            return f" ({num + 1})"
-        return ""
+        # Pixiv num is 0-based (0 -> no suffix, 1 -> _2, 2 -> _3)
+        return f"_{num + 1}" if num > 0 else ""
 
-    is_carousel = bool(kwdict.get("sidecar_media_id"))
-    if is_carousel or (isinstance(count, int) and count > 1) or num > 1:
-        return f" ({num})"
-
-    return ""
+    # 1-based num: first item has no suffix; subsequent items get _2, _3, ...
+    return f"_{num}" if num > 1 else ""
 
 
 def _format_readable_filename(kwdict: dict) -> str:

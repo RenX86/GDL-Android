@@ -108,10 +108,11 @@ dependencies {
     // Coroutines
     implementation(libs.kotlinx.coroutines.android)
 
-    // Coil (image loading for gallery thumbnails)
+    // Coil (image loading for gallery & creator feed thumbnails)
     implementation(libs.coil.compose)
     implementation(libs.coil.video)
     implementation(libs.coil.gif)
+    implementation(libs.coil.network.okhttp)
     implementation(libs.androidx.lifecycle.runtime.compose)
 
     // Room Database
