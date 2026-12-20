@@ -1,21 +1,20 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Allowlist (API 31+): only non-sensitive UI preferences are cloud-backed-up / device-transferred.
+    NOT included: cookies.txt, gdl_cookie_prefs.xml, app_webview/, gdl_engine_* (executable code),
+    archive.sqlite3 and the Room download history.
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="sharedpref" path="gdl_cookie_prefs.xml"/>
-        <exclude domain="file" path="cookies.txt"/>
-        <exclude domain="root" path="app_webview"/>
-        <exclude domain="file" path="archive.sqlite3-wal"/>
-        <exclude domain="file" path="archive.sqlite3-shm"/>
+        <include domain="sharedpref" path="theme_prefs.xml"/>
+        <include domain="sharedpref" path="gdl_prefs.xml"/>
+        <include domain="sharedpref" path="gdl_compression_prefs.xml"/>
+        <include domain="sharedpref" path="update_prefs.xml"/>
     </cloud-backup>
     <device-transfer>
-        <exclude domain="sharedpref" path="gdl_cookie_prefs.xml"/>
-        <exclude domain="file" path="cookies.txt"/>
-        <exclude domain="root" path="app_webview"/>
-        <exclude domain="file" path="archive.sqlite3-wal"/>
-        <exclude domain="file" path="archive.sqlite3-shm"/>
+        <include domain="sharedpref" path="theme_prefs.xml"/>
+        <include domain="sharedpref" path="gdl_prefs.xml"/>
+        <include domain="sharedpref" path="gdl_compression_prefs.xml"/>
+        <include domain="sharedpref" path="update_prefs.xml"/>
     </device-transfer>
 </data-extraction-rules>

@@ -1,14 +1,12 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Allowlist (API 26-30 Auto Backup): only non-sensitive UI preferences are backed up.
+    NOT backed up: cookies.txt, gdl_cookie_prefs.xml, app_webview/, gdl_engine_* (executable code),
+    archive.sqlite3 and the Room download history.
 -->
 <full-backup-content>
-    <exclude domain="sharedpref" path="gdl_cookie_prefs.xml"/>
-    <exclude domain="file" path="cookies.txt"/>
-    <exclude domain="root" path="app_webview"/>
-    <exclude domain="file" path="archive.sqlite3-wal"/>
-    <exclude domain="file" path="archive.sqlite3-shm"/>
+    <include domain="sharedpref" path="theme_prefs.xml"/>
+    <include domain="sharedpref" path="gdl_prefs.xml"/>
+    <include domain="sharedpref" path="gdl_compression_prefs.xml"/>
+    <include domain="sharedpref" path="update_prefs.xml"/>
 </full-backup-content>

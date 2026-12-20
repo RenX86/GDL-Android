@@ -1,35 +1,23 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Preserve line number information for debugging stack traces.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
-
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
-
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
 -keep class com.chaquo.python.** { *; }
--keep class org.json.** { *; }
 
 # Kotlin Serialization (used for Navigation routes)
--keepattributes *Annotation*, InnerClasses
+-keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
--keepclassmembers class kotlinx.serialization.json.** { *** Companion; }
+-keepclassmembers class com.renx86.gdlapp.** {
+    *** Companion;
+}
 -keepclasseswithmembers class com.renx86.gdlapp.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class com.renx86.gdlapp.**$$serializer { *; }
+-keepclassmembers @kotlinx.serialization.Serializable class com.renx86.gdlapp.** {
+    public static ** INSTANCE;
+    private static final kotlin.Lazy $cachedSerializer$delegate;
+}
 
 # Room (entities and DAOs use reflection)
 -keep class com.renx86.gdlapp.data.db.** { *; }

@@ -111,6 +111,8 @@ dependencies {
     // Coil (image loading for gallery thumbnails)
     implementation(libs.coil.compose)
     implementation(libs.coil.video)
+    implementation(libs.coil.gif)
+    implementation(libs.androidx.lifecycle.runtime.compose)
 
     // Room Database
     implementation(libs.androidx.room.runtime)
